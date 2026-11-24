@@ -48,7 +48,12 @@ def print_deliveries(instance, variables) -> None:
     for i in range(1, instance.n + 1):
         for p in range(1, instance.m + 1):
             for t in range(1, instance.h + 1):
-                quantity = variables["q"][i, p, t].X
+                quantity = sum(
+                    variable.X
+                    for (station, product, _k, _l, _r, period), variable
+                    in variables["q"].items()
+                    if (station, product, period) == (i, p, t)
+                )
 
                 if quantity > 1e-6:
                     found = True
@@ -66,13 +71,18 @@ def print_visits(instance, variables) -> None:
 
     found = False
 
-    for i in range(1, instance.n + 1):
-        for t in range(1, instance.h + 1):
-            visited = variables["y"][i, t].X > 0.5
-
-            if visited:
-                found = True
-                print(f"Station {i} livrée pendant la période {t}.")
+    for k in range(1, instance.k + 1):
+        for r in range(1, instance.max_trips + 1):
+            for t in range(1, instance.h + 1):
+                for i in range(1, instance.n + 1):
+                    visited = variables["y"][i, k, r, t].X > 0.5
+                    if not visited:
+                        continue
+                    found = True
+                    print(
+                        f"Station {i}, camion {k}, tournée {r}, "
+                        f"période {t}."
+                    )
 
     if not found:
         print("Aucune station n'a été livrée.")
@@ -86,24 +96,32 @@ def print_routes(instance, variables) -> None:
     for k in range(1, instance.k + 1):
         for r in range(1, instance.max_trips + 1):
             for t in range(1, instance.h + 1):
-                route = []
+                if variables["a"][k, r, t].X <= 0.5:
+                    continue
 
-                for i in range(instance.n + 1):
-                    for j in range(instance.n + 1):
-                        if i == j:
-                            continue
+                route = [0]
+                current = 0
+                for _ in range(instance.n + 1):
+                    next_stops = [
+                        j for j in range(instance.n + 1)
+                        if j != current
+                        and variables["x"][current, j, k, r, t].X > 0.5
+                    ]
+                    if len(next_stops) != 1:
+                        route.append("parcours invalide")
+                        break
+                    current = next_stops[0]
+                    route.append(current)
+                    if current == 0:
+                        break
+                else:
+                    route.append("parcours invalide")
 
-                        if variables["x"][k, r, i, j, t].X > 0.5:
-                            route.append((i, j))
-
-                if route:
-                    found = True
-                    print(
-                        f"\nCamion {k}, tournée {r}, période {t} :"
-                    )
-
-                    for i, j in route:
-                        print(f"  {i} -> {j}")
+                found = True
+                print(
+                    f"\nCamion {k}, tournée {r}, période {t} : "
+                    + " -> ".join(map(str, route))
+                )
 
     if not found:
         print("Aucune tournée n'a été utilisée.")
@@ -114,19 +132,13 @@ def print_compartment_assignments(instance, variables) -> None:
 
     found = False
 
-    for k in range(1, instance.k + 1):
-        for r in range(1, instance.max_trips + 1):
-            for p in range(1, instance.m + 1):
-                for l in range(1, instance.comps + 1):
-                    for t in range(1, instance.h + 1):
-                        assigned = variables["a"][k, r, p, l, t].X > 0.5
-
-                        if assigned:
-                            found = True
-                            print(
-                                f"Camion {k}, tournée {r}, période {t} : "
-                                f"compartiment {l} -> produit {p}"
-                            )
+    for (i, p, k, l, r, t), variable in variables["z"].items():
+        if variable.X > 0.5:
+            found = True
+            print(
+                f"Camion {k}, tournée {r}, période {t} : "
+                f"compartiment {l} -> station {i}, produit {p}"
+            )
 
     if not found:
         print("Aucun compartiment n'a été affecté.")
@@ -137,24 +149,14 @@ def print_compartment_loads(instance, variables) -> None:
 
     found = False
 
-    for k in range(1, instance.k + 1):
-        for r in range(1, instance.max_trips + 1):
-            for i in range(1, instance.n + 1):
-                for p in range(1, instance.m + 1):
-                    for l in range(1, instance.comps + 1):
-                        for t in range(1, instance.h + 1):
-                            quantity = variables["u"][
-                                k, r, i, p, l, t
-                            ].X
-
-                            if quantity > 1e-6:
-                                found = True
-                                print(
-                                    f"Camion {k}, tournée {r}, période {t} : "
-                                    f"station {i}, produit {p}, "
-                                    f"compartiment {l} : "
-                                    f"{quantity:.2f}"
-                                )
+    for (i, p, k, l, r, t), variable in variables["q"].items():
+        if variable.X > 1e-6:
+            found = True
+            print(
+                f"Camion {k}, tournée {r}, période {t} : "
+                f"station {i}, produit {p}, compartiment {l} : "
+                f"{variable.X:.2f}"
+            )
 
     if not found:
         print("Aucun compartiment n'a été chargé.")
