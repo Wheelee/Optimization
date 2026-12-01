@@ -1,0 +1,25 @@
+instance,solver,time_limit,stations,products,compartments,trucks,periods,variables,constraints,status,objective,distance,holding_cost,best_bound,gap,build_seconds,solve_seconds,active_trips,delivered_total,error
+mcd-10-1-3-5-1-1.dat,gurobi,15,10,1,3,5,1,965,1115,OPTIMAL,1041.33,716.0,325.33,1041.33,0.0,0.018,0.072,1,20000.0,
+mcd-10-1-3-5-1-2.dat,gurobi,15,10,1,3,5,1,965,1115,OPTIMAL,1704.41,1048.0,656.41,1704.41,0.0,0.016,0.199,1,60000.0,
+mcd-10-1-3-5-1-3.dat,gurobi,15,10,1,3,5,1,965,1115,OPTIMAL,1544.31,1070.0,474.31,1544.31,0.0,0.014,0.087,1,40000.0,
+mcd-10-1-3-5-1-4.dat,gurobi,15,10,1,3,5,1,965,1115,OPTIMAL,1171.47,661.0,510.47,1171.47,0.0,0.015,0.225,1,40000.0,
+mcd-10-1-3-5-1-5.dat,gurobi,15,10,1,3,5,1,965,1115,OPTIMAL,1452.02,992.0,460.02,1452.02,0.0,0.014,0.06,1,40000.0,
+mcd-10-1-3-5-3-1.dat,gurobi,15,10,1,3,5,3,2895,3345,GUROBI_ERROR_10010,,,,,,0.046,,,,Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information
+mcd-10-2-3-6-3-1.dat,gurobi,15,10,2,3,6,3,4578,5190,GUROBI_ERROR_10010,,,,,,0.092,,,,Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information
+mcd-10-3-3-10-5-1.dat,gurobi,15,10,3,3,10,5,15700,17350,GUROBI_ERROR_10010,,,,,,0.21,,,,Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information
+mcd-20-1-3-8-1-1.dat,gurobi,15,20,1,3,8,1,4668,5080,GUROBI_ERROR_10010,,,,,,0.074,,,,Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information
+mcd-30-1-3-12-3-1.dat,gurobi,15,30,1,3,12,3,42246,44820,GUROBI_ERROR_10010,,,,,,0.769,,,,Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information
+mcd-40-1-3-15-1-1.dat,gurobi,15,40,1,3,15,1,29455,30835,GUROBI_ERROR_10010,,,,,,0.511,,,,Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information
+mcd-50-1-3-18-3-1.dat,gurobi,15,50,1,3,18,3,159504,165570,GUROBI_ERROR_10010,,,,,,3.282,,,,Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information
+mcd-10-1-3-5-1-1.dat,highs,15,10,1,3,5,1,965,1115,OPTIMAL,1041.33,716.0,325.33,1041.33,0.0,0.017,0.215,1,20000.0,
+mcd-10-1-3-5-1-2.dat,highs,15,10,1,3,5,1,965,1115,OPTIMAL,1704.41,1048.0,656.41,1704.41,0.0,0.016,0.33,1,60000.0,
+mcd-10-1-3-5-1-3.dat,highs,15,10,1,3,5,1,965,1115,OPTIMAL,1544.31,1070.0,474.31,1544.31,0.0,0.016,0.15,1,40000.0,
+mcd-10-1-3-5-1-4.dat,highs,15,10,1,3,5,1,965,1115,OPTIMAL,1171.47,661.0,510.47,1171.47,0.0,0.044,1.649,1,40000.0,
+mcd-10-1-3-5-1-5.dat,highs,15,10,1,3,5,1,965,1115,OPTIMAL,1452.02,992.0,460.02,1452.02,0.0,0.016,0.117,1,40000.0,
+mcd-10-1-3-5-3-1.dat,highs,15,10,1,3,5,3,2895,3345,TIME_LIMIT,6147.04,3248.0,2899.04,5245.04,0.14673729,0.043,15.02,4,200000.0,
+mcd-10-2-3-6-3-1.dat,highs,15,10,2,3,6,3,4578,5190,TIME_LIMIT,10031.42,3620.0,6411.42,8849.42,0.11782978,0.064,15.026,10,400000.0,
+mcd-10-3-3-10-5-1.dat,highs,15,10,3,3,10,5,15700,17350,TIME_LIMIT,29118.66,11204.0,17914.66,20282.66,0.30344803,0.228,15.116,25,940000.0,
+mcd-20-1-3-8-1-1.dat,highs,15,20,1,3,8,1,4668,5080,TIME_LIMIT,1931.35,930.0,1001.35,1792.35,0.07197038,0.077,15.035,2,80000.0,
+mcd-30-1-3-12-3-1.dat,highs,15,30,1,3,12,3,42246,44820,TIME_LIMIT,22295.88,11358.0,10937.88,12523.88,0.43828725,0.984,15.184,19,620000.0,
+mcd-40-1-3-15-1-1.dat,highs,15,40,1,3,15,1,29455,30835,TIME_LIMIT,4227.02,2281.0,1946.02,3522.02,0.16678416,0.566,15.117,3,160000.0,
+mcd-50-1-3-18-3-1.dat,highs,15,50,1,3,18,3,159504,165570,TIME_LIMIT,61502.98,25247.0,36255.98,14855.98,0.75845105,3.189,15.834,36,1740000.0,

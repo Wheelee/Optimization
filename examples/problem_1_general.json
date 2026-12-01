@@ -1,0 +1,9 @@
+{
+  "distances": [[0, 8], [12, 0]],
+  "compartment_sizes": [[6, 4], [3]],
+  "max_trips": [2, 1],
+  "initial_inventory": [[13, 8]],
+  "safety_stock": [[2, 3]],
+  "tank_capacity": [[13, 8]],
+  "demand": [[[11, 11], [5, 5]]]
+}

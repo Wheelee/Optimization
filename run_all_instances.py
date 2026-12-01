@@ -6,46 +6,30 @@ from pathlib import Path
 from time import perf_counter
 
 import gurobipy as gp
-from gurobipy import GRB
 
 from instance_reader import load_instance
 from model import build_model
+from solver import solve_model
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_INSTANCE_DIR = PROJECT_ROOT / "instances"
-DEFAULT_OUTPUT = PROJECT_ROOT / "results" / "all_instances_summary.csv"
+DEFAULT_OUTPUT = PROJECT_ROOT / "results" / "benchmark_summary.csv"
 
 FIELDS = [
-    "instance", "stations", "products", "compartments", "trucks", "periods",
-    "variables", "constraints", "status", "objective", "best_bound", "gap",
+    "instance", "solver", "time_limit", "stations", "products", "compartments", "trucks", "periods",
+    "variables", "constraints", "status", "objective", "distance", "holding_cost", "best_bound", "gap",
     "build_seconds", "solve_seconds", "active_trips", "delivered_total", "error",
 ]
 
 
-def status_name(status):
-    """Convertit les statuts Gurobi usuels en libellés lisibles."""
-    names = {
-        GRB.OPTIMAL: "OPTIMAL",
-        GRB.INFEASIBLE: "INFEASIBLE",
-        GRB.INF_OR_UNBD: "INF_OR_UNBD",
-        GRB.UNBOUNDED: "UNBOUNDED",
-        GRB.TIME_LIMIT: "TIME_LIMIT",
-        GRB.INTERRUPTED: "INTERRUPTED",
-        GRB.NUMERIC: "NUMERIC",
-        GRB.SUBOPTIMAL: "SUBOPTIMAL",
-    }
-    return names.get(status, f"STATUS_{status}")
-
-
-def solve_one(path, time_limit):
+def solve_one(path, time_limit, solver="gurobi"):
     """Résout une instance et retourne une ligne de résultats, même en cas d'erreur."""
     row = {field: "" for field in FIELDS}
-    row["instance"] = path.name
-    model = None
+    row.update(instance=path.name, time_limit=time_limit, solver=solver)
     build_start = perf_counter()
     try:
-        instance = load_instance(path, option=0, max_trips=1)
+        instance = load_instance(path)
         row.update(
             stations=instance.n,
             products=instance.m,
@@ -53,27 +37,33 @@ def solve_one(path, time_limit):
             trucks=instance.k,
             periods=instance.h,
         )
-        model, variables = build_model(instance, time_limit=time_limit)
-        row["build_seconds"] = round(perf_counter() - build_start, 3)
-        model.Params.OutputFlag = 0
-        model.update()
-        row["variables"] = model.NumVars
-        row["constraints"] = model.NumConstrs
-        model.optimize()
-        row["status"] = status_name(model.Status)
-        row["solve_seconds"] = round(model.Runtime, 3)
-        if model.SolCount:
-            row["objective"] = round(model.ObjVal, 6)
-            row["best_bound"] = round(model.ObjBound, 6)
-            row["gap"] = round(model.MIPGap, 8)
-            row["active_trips"] = sum(
-                variable.X > 0.5 for variable in variables["a"].values()
+        model, variables = build_model(instance, time_limit, benchmark=True)
+        with model:
+            model.update()
+            row.update(
+                build_seconds=round(perf_counter() - build_start, 3),
+                variables=model.NumVars,
+                constraints=model.NumConstrs,
             )
-            row["delivered_total"] = round(
-                sum(variable.X for variable in variables["q"].values()), 6
-            )
-        else:
-            row["best_bound"] = round(model.ObjBound, 6)
+            solution = solve_model(model, solver)
+            row.update(status=solution.status, solve_seconds=round(solution.seconds, 3))
+            if solution.best_bound is not None:
+                row["best_bound"] = round(solution.best_bound, 6)
+            if solution.gap is not None:
+                row["gap"] = round(solution.gap, 8)
+            if solution.values is not None:
+                values = solution.values
+                distance = sum(instance.distances[i][j] * values[var.index]
+                               for (i, j, _k, _r, _t), var in variables["x"].items())
+                active_trips = sum(values[var.index] > 0.5 for var in variables["a"].values())
+                delivered = sum(values[var.index] for var in variables["q"].values())
+                row.update(
+                    objective=round(solution.objective, 6),
+                    distance=round(float(distance), 6),
+                    holding_cost=round(float(solution.objective - distance), 6),
+                    active_trips=int(active_trips),
+                    delivered_total=round(float(delivered), 6),
+                )
     except gp.GurobiError as exc:
         row["status"] = f"GUROBI_ERROR_{exc.errno}"
         row["error"] = str(exc).replace("\n", " ")
@@ -82,9 +72,6 @@ def solve_one(path, time_limit):
         row["error"] = str(exc).replace("\n", " ")
         if not row["build_seconds"]:
             row["build_seconds"] = round(perf_counter() - build_start, 3)
-    finally:
-        if model is not None:
-            model.dispose()
     return row
 
 
@@ -94,13 +81,18 @@ def main():
     )
     parser.add_argument("--instances", type=Path, default=DEFAULT_INSTANCE_DIR)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--solver", choices=("gurobi", "highs"), default="gurobi")
+    parser.add_argument("--pattern", action="append",
+                        help="Motif de nom d'instance à inclure. Option répétable.")
     parser.add_argument("--time-limit", type=int, default=300,
                         help="Limite en secondes par instance (défaut : 300).")
     parser.add_argument("--resume", action="store_true",
                         help="Reprend le CSV existant en sautant les instances déjà listées.")
     args = parser.parse_args()
 
-    files = sorted(args.instances.glob("*.dat"))
+    patterns = args.pattern or ["*.dat"]
+    files = sorted({path for pattern in patterns for path in args.instances.glob(pattern)
+                    if path.is_file() and path.suffix == ".dat"})
     if not files:
         parser.error(f"Aucun fichier .dat trouvé dans {args.instances}")
     if args.time_limit <= 0:
@@ -115,7 +107,10 @@ def main():
                 "ou choisir un autre --output."
             )
         with args.output.open(newline="", encoding="utf-8") as stream:
-            completed = {row["instance"] for row in csv.DictReader(stream)}
+            reader = csv.DictReader(stream)
+            if reader.fieldnames != FIELDS:
+                parser.error("Le CSV ne correspond pas au format du benchmark actuel")
+            completed = {(row["instance"], row["solver"], row["time_limit"]) for row in reader}
 
     mode = "a" if args.resume and args.output.exists() else "w"
     with args.output.open(mode, newline="", encoding="utf-8") as stream:
@@ -123,10 +118,10 @@ def main():
         if mode == "w":
             writer.writeheader()
             stream.flush()
-        pending = [path for path in files if path.name not in completed]
+        pending = [path for path in files if (path.name, args.solver, str(args.time_limit)) not in completed]
         print(f"Instances trouvées : {len(files)} ; à traiter : {len(pending)}")
         for index, path in enumerate(pending, start=1):
-            row = solve_one(path, args.time_limit)
+            row = solve_one(path, args.time_limit, args.solver)
             writer.writerow(row)
             stream.flush()
             objective = row["objective"] if row["objective"] != "" else "-"

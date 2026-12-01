@@ -1,8 +1,10 @@
+import argparse
+from pathlib import Path
+
 from instance_reader import load_instance
 
 
-INSTANCE_PATH = "instances/mcd-10-1-3-5-3-1.dat"
-MAX_TRIPS = 1
+INSTANCE_PATH = Path(__file__).resolve().parent / "instances/mcd-10-1-3-5-3-1.dat"
 
 
 def print_header(title: str) -> None:
@@ -16,13 +18,14 @@ def print_instance_summary(instance) -> None:
 
     print(f"Stations : {instance.n}")
     print(f"Produits : {instance.m}")
-    print(f"Compartiments par camion : {instance.comps}")
+    print(f"Nombre maximal de compartiments par camion : {instance.comps}")
     print(f"Camions : {instance.k}")
     print(f"Périodes : {instance.h}")
     print(f"Tournées maximales par camion et période : {instance.max_trips}")
 
     print(f"\nOrdre des stations : {instance.station_order}")
-    print(f"Coordonnées du dépôt : {instance.coordinates[0]}")
+    if instance.coordinates is not None:
+        print(f"Coordonnées du dépôt : {instance.coordinates[0]}")
 
 
 def print_compartments(instance) -> None:
@@ -31,7 +34,7 @@ def print_compartments(instance) -> None:
     for vehicle in range(1, instance.k + 1):
         print(f"\nCamion {vehicle}")
 
-        for compartment in range(1, instance.comps + 1):
+        for compartment in instance.compartments(vehicle):
             capacity = instance.compartment_sizes[vehicle][compartment]
             print(f"  Compartiment {compartment} : {capacity}")
 
@@ -40,10 +43,9 @@ def print_stations(instance) -> None:
     print_header("DONNÉES DES STATIONS")
 
     for station in range(1, instance.n + 1):
-        x, y = instance.coordinates[station]
-
         print(f"\nStation {station}")
-        print(f"  Coordonnées : ({x}, {y})")
+        if instance.coordinates is not None:
+            print(f"  Coordonnées : {instance.coordinates[station]}")
         print(f"  Distance au dépôt : {instance.distances[0][station]}")
 
         for product in range(1, instance.m + 1):
@@ -99,11 +101,13 @@ def print_distances(instance) -> None:
 
 
 def main() -> None:
-    instance = load_instance(
-        INSTANCE_PATH,
-        option=0,
-        max_trips=MAX_TRIPS,
-    )
+    parser = argparse.ArgumentParser(description="Afficher et vérifier les données d'une instance")
+    parser.add_argument("instance", type=Path, nargs="?", default=INSTANCE_PATH)
+    args = parser.parse_args()
+    try:
+        instance = load_instance(args.instance)
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"Erreur : {exc}\n")
 
     print_instance_summary(instance)
     print_compartments(instance)
