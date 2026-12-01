@@ -1,0 +1,435 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[a4paper,margin=24mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor,microtype}
+\usepackage{hyperref}
+
+\definecolor{bleunuit}{HTML}{17314A}
+\definecolor{turquoise}{HTML}{006B72}
+\definecolor{fondetape}{HTML}{EFF6F6}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=bleunuit,
+  citecolor=turquoise,
+  urlcolor=turquoise,
+  pdftitle={Problème 1 — Réapprovisionnement multi-période des stations-service}
+}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlength{\emergencystretch}{2em}
+\setlength{\textfloatsep}{13pt plus 3pt minus 4pt}
+\renewcommand{\arraystretch}{1.2}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\barreecart}[1]{\textcolor{turquoise}{\rule{\dimexpr #1pt * 2\relax}{2.6mm}}}
+\newcommand{\etapeprojet}[2]{%
+  \fcolorbox{turquoise}{fondetape}{%
+    \parbox[c][12mm][c]{0.181\linewidth}{\centering\small\textbf{#1}\\#2}}}
+% Ajouter les noms des membres du groupe ici avant le dépôt.
+\newcommand{\membres}{\rule{0.55\linewidth}{0.35pt}}
+
+\begin{document}
+
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+\raggedright
+{\large\bfseries\color{bleunuit} Université Polytechnique Hauts-de-France\par}
+{Institut National des Sciences Appliquées Hauts-de-France\par}
+{Master IA \& Data Computing \enspace\textbullet\enspace Semestre 7 \enspace\textbullet\enspace 2026--2027\par}
+
+\vspace{2.8cm}
+{\color{turquoise}\bfseries FONDAMENTAUX DE L'OPTIMISATION\par}
+\vspace{0.6cm}
+{\Huge\bfseries\color{bleunuit} Réapprovisionnement multi-période\\[0.18em] des stations-service\par}
+\vspace{0.5cm}
+{\Large Problème 1 \enspace\textbullet\enspace Rapport de projet\par}
+\vspace{1.35cm}
+{\bfseries Membres du groupe}\par
+\membres\par
+
+\vspace{1.4cm}
+{\large\bfseries\color{bleunuit} Résumé\par}
+Le problème consiste à planifier les livraisons de plusieurs produits pétroliers depuis un dépôt unique. Le modèle linéaire en nombres mixtes choisit les périodes de réapprovisionnement, les quantités, les compartiments et les tournées. Dans le cas général, il minimise la distance totale et maintient les stocks dans les limites des cuves.
+
+Une instance à deux périodes permet de vérifier manuellement un optimum de 40 unités de distance. Une comparaison de Gurobi et HiGHS sur douze instances du benchmark donne cinq optima communs et sept plans faisables obtenus à la limite de temps avec HiGHS. Une méthode constructive produit en complément un plan faisable vérifié pour chacun des 670 fichiers du corpus.
+\vfill
+\end{titlepage}
+\hypersetup{pageanchor=true}
+
+\tableofcontents
+\clearpage
+
+\section{Problème et hypothèses}\label{sec:probleme}
+
+Un dépôt central approvisionne un ensemble de stations-service au moyen d'une flotte de camions-citernes hétérogène. Chaque station possède une cuve distincte par produit. La demande est déterministe et connue pour chaque période. Le plan doit choisir quand livrer et en quelle quantité, tout en exploitant les stocks disponibles pour reporter ou regrouper certains réapprovisionnements. Le dépôt dispose de suffisamment de carburant pour couvrir l'horizon \cite{enonce}.
+
+Un compartiment transporte un seul produit pour une seule station sur une tournée. Une cuve peut recevoir plusieurs compartiments, y compris de plusieurs camions ou tournées dans la même période. Toute tournée utilisée part du dépôt et y revient. La limite de tournées peut différer d'un camion à l'autre.
+
+Les livraisons sont comptabilisées avant la consommation de leur période. On vérifie donc la capacité juste après livraison, puis le stock de sécurité en fin de période. Cette convention permet de traiter l'évolution des stocks sans horaires à l'intérieur d'une période. Les temps de trajet, fenêtres de service et contraintes de quais appartiennent au problème 2.
+
+\section{Formulation linéaire en nombres mixtes}\label{sec:milp}
+
+\subsection{Ensembles et paramètres}
+
+On note \(N=\{1,\ldots,n\}\) l'ensemble des stations, \(V=\{0\}\cup N\) l'ensemble des lieux, avec \(0\) le dépôt, et \(A=\{(i,j)\in V^2 : i\neq j\}\) l'ensemble des arcs orientés. Les ensembles \(P\), \(K\) et \(T=\{1,\ldots,H\}\) désignent les produits, les camions et les périodes. Chaque camion \(k\) possède les compartiments \(L_k\) et les indices de tournée \(R_k=\{1,\ldots,\bar R_k\}\). Le paramètre \(\bar R_k\) borne ses tournées dans chaque période.
+
+\begin{table}[htbp]
+\centering
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Paramètre & Définition \\
+\midrule
+\(c_{ij}\) & Distance de l'arc \((i,j)\) \\
+\(d_{ipt}\) & Consommation du produit \(p\) à la station \(i\) en période \(t\) \\
+\(I^0_{ip}\) & Stock initial de la cuve du produit \(p\) à la station \(i\) \\
+\(S_{ip}, C_{ip}\) & Stock de sécurité et capacité de cette cuve \\
+\(Q_{kl}\) & Capacité du compartiment \(l\) du camion \(k\) \\
+\(h_{ip}\) & Coût unitaire de stockage de la cuve, utilisé dans le benchmark \\
+\bottomrule
+\end{tabularx}
+\caption{Paramètres du modèle.}
+\end{table}
+
+Les données respectent \(0\leq S_{ip}\leq I^0_{ip}\leq C_{ip}\), avec \(C_{ip}>0\), \(Q_{kl}>0\) et des demandes non négatives.
+
+\subsection{Variables et objectif}
+
+\begin{table}[htbp]
+\centering
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Variable et domaine & Décision représentée \\
+\midrule
+\(I_{ipt}\geq 0\) & Stock du produit \(p\) à la station \(i\) en fin de période \(t\) \\
+\(q_{ipklrt}\geq 0\) & Quantité livrée depuis le compartiment \(l\) \\
+\(z_{ipklrt}\in\{0,1\}\) & Affectation du compartiment à la station \(i\) et au produit \(p\) \\
+\(a_{krt}\in\{0,1\}\) & Activation de la tournée \(r\) du camion \(k\) \\
+\(y_{ikrt}\in\{0,1\}\) & Visite de la station \(i\) pendant cette tournée \\
+\(x_{ijkrt}\in\{0,1\}\) & Utilisation de l'arc \((i,j)\) pendant cette tournée \\
+\(u_{ikrt}\geq 0\) & Variable continue d'ordre de passage pour éliminer les sous-tours \\
+\bottomrule
+\end{tabularx}
+\caption{Variables de décision du MILP.}
+\end{table}
+
+Les quantités et les stocks sont continus. Les décisions de visite, d'affectation, de parcours et d'activation sont binaires. L'objectif du problème général est
+\begin{equation}\label{eq:objective}
+\min \sum_{k\in K}\sum_{r\in R_k}\sum_{t\in T}\sum_{(i,j)\in A}
+       c_{ij}x_{ijkrt}.
+\end{equation}
+
+\subsection{Stocks et livraisons}
+
+Pour tout \((i,p,t)\in N\times P\times T\), on note \(D_{ipt}\) la quantité totale livrée à la cuve et on prend \(I_{ip,0}=I^0_{ip}\) comme donnée.
+\begin{align}
+D_{ipt} &= \sum_{k\in K}\sum_{l\in L_k}\sum_{r\in R_k} q_{ipklrt},
+  \label{eq:deliveries}\\
+I_{ipt} &= I_{ip,t-1}+D_{ipt}-d_{ipt},
+  \label{eq:inventory}\\
+S_{ip}\leq I_{ipt} &\leq C_{ip},
+  \label{eq:safety}\\
+I_{ip,t-1}+D_{ipt} &\leq C_{ip}.
+  \label{eq:overflow}
+\end{align}
+La contrainte \eqref{eq:overflow} empêche un débordement à la livraison, même lorsque la consommation ramène ensuite le stock sous la capacité. La somme sur les camions, compartiments et tournées autorise les livraisons fractionnées à une même cuve.
+
+\subsection{Compartiments, visites et tournées}
+
+Pour chaque \(k\in K\), \(l\in L_k\), \(r\in R_k\) et \(t\in T\), un compartiment est affecté à au plus un couple station--produit. Pour chaque couple \((i,p)\in N\times P\), la quantité livrée dépend de cette affectation et de la visite.
+\begin{align}
+\sum_{i\in N}\sum_{p\in P} z_{ipklrt}&\leq a_{krt},
+  \label{eq:assignment}\\
+0\leq q_{ipklrt}&\leq Q_{kl}z_{ipklrt},
+  \label{eq:capacity}\\
+z_{ipklrt}&\leq y_{ikrt}.
+  \label{eq:deliveryvisit}
+\end{align}
+
+Pour chaque triplet \((k,r,t)\) admissible, le dépôt a un départ et un retour si la tournée est active. À chaque station, les degrés entrant et sortant sont égaux à la décision de visite.
+\begin{align}
+\sum_{j\in N}x_{0jkrt} &= a_{krt},
+& \sum_{i\in N}x_{i0krt} &= a_{krt},
+  \label{eq:depot}\\
+\sum_{\substack{j\in V\\j\ne i}}x_{jikrt}&=y_{ikrt},
+& \sum_{\substack{j\in V\\j\ne i}}x_{ijkrt}&=y_{ikrt}
+  &&(i\in N),
+  \label{eq:degree}\\
+y_{ikrt}&\leq a_{krt} &&(i\in N).
+  \label{eq:active}
+\end{align}
+
+Les contraintes de Miller--Tucker--Zemlin (MTZ) s'appliquent aux stations visitées et aux arcs entre stations.
+\begin{align}
+y_{ikrt}\leq u_{ikrt}&\leq n\,y_{ikrt}
+  &&(i\in N), \label{eq:mtzbounds}\\
+u_{ikrt}-u_{jkrt}+n\,x_{ijkrt}&\leq n-y_{jkrt}
+  &&(i,j\in N,\ i\ne j). \label{eq:mtz}
+\end{align}
+Quand l'arc \((i,j)\) est utilisé, \(y_{jkrt}=1\) et \eqref{eq:mtz} impose \(u_{jkrt}\geq u_{ikrt}+1\). Sur un cycle composé uniquement de stations, l'addition de ces inégalités donnerait un accroissement strict le long d'un parcours qui revient au même point. Les contraintes de degré et de départ du dépôt définissent ainsi une seule tournée connexe pour chaque \((k,r,t)\) actif.
+
+\section{Adaptation au benchmark MCD}\label{sec:benchmark}
+
+Le benchmark retient la variante à compartiments non fractionnables et cuves fractionnables de Coelho et Laporte \cite{coelho2015,coelho2013}. On fixe \(\bar R_k=1\) et \(S_{ip}=0\). Lorsqu'un compartiment est affecté, il est rempli à capacité et livre la totalité de son contenu à une seule cuve. Une cuve peut toujours recevoir plusieurs compartiments et plusieurs véhicules. Une visite implique au moins un compartiment livré.
+\begin{align}
+q_{ipklrt} &= Q_{kl}z_{ipklrt},
+  \label{eq:full}\\
+y_{ikrt} &\leq \sum_{p\in P}\sum_{l\in L_k}z_{ipklrt}.
+  \label{eq:loadedvisit}
+\end{align}
+À la distance de \eqref{eq:objective}, on ajoute le coût de stockage des fins de période,
+\begin{equation}\label{eq:objectivebench}
+\min \left(
+  \sum_{k\in K}\sum_{r\in R_k}\sum_{t\in T}\sum_{(i,j)\in A}c_{ij}x_{ijkrt}
+  +\sum_{i\in N}\sum_{p\in P}\sum_{t\in T}h_{ip}I_{ipt}
+\right).
+\end{equation}
+Les distances des fichiers MCD sont calculées à partir des coordonnées par arrondi de la distance euclidienne à l'entier le plus proche, conformément au lecteur C++ associé au corpus \cite{instances}.
+
+\section{Implémentation, génération et validation}\label{sec:implementation}
+
+\subsection{Implémentation Python}
+
+Le lecteur valide les données au chargement. Le modèle est construit avec l'API Gurobi. Le même objectif, les mêmes domaines et la même matrice de contraintes sont transmis à HiGHS lorsque ce solveur est sélectionné via \texttt{scipy.optimize.milp} \cite{gurobi,scipy}. Le programme affiche les itinéraires d'une instance et le traitement par lot produit les mesures sur un ensemble d'instances.
+
+\begin{table}[htbp]
+\centering
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Fichier & Rôle \\
+\midrule
+\nolinkurl{instance_reader.py} & Lecture et validation des formats MCD et JSON \\
+\nolinkurl{model.py} et \nolinkurl{solver.py} & Construction du MILP et résolution avec Gurobi ou HiGHS \\
+\nolinkurl{main.py} & Résolution et affichage d'une instance \\
+\nolinkurl{run_all_instances.py} & Lancement des essais MILP et écriture du CSV \\
+\nolinkurl{generate_instance.py} & Génération reproductible d'instances générales JSON \\
+\nolinkurl{benchmark_heuristic.py} & Construction rapide et contrôle des plans MCD \\
+\bottomrule
+\end{tabularx}
+\caption{Correspondance entre le modèle, les expériences et le code.}
+\end{table}
+
+\subsection{Génération d'instances générales}
+
+Le générateur accepte le nombre de stations, produits, camions et périodes, ainsi qu'une graine pseudo-aléatoire. Il affecte les stations aux camions pour construire un plan de référence avec une tournée dédiée par station et par période. Chaque camion possède au moins un compartiment par produit, et les demandes sont bornées par la capacité du compartiment correspondant. Chaque livraison de référence couvre exactement la consommation de sa période. Le stock initial est supérieur ou égal au seuil de sécurité. La cuve est dimensionnée pour contenir ce stock et la livraison maximale. Les plafonds de tournées suffisent à desservir les stations affectées. Cette construction donne une instance faisable sur laquelle le MILP peut chercher un meilleur plan.
+
+Pour la graine 42, avec trois stations, deux produits, deux camions et deux périodes, deux générations produisent les mêmes données. Gurobi certifie l'optimum de \(490{,}894\) unités de distance sur l'instance obtenue.
+
+\subsection{Vérification manuelle et tests}
+
+L'instance \nolinkurl{examples/problem_1_general.json} comprend une station, deux produits et deux périodes. Les deux cuves sont pleines au départ, avec \(13\) et \(8\) unités. Les demandes de chaque période valent \(11\) et \(5\). Après consommation en période 1, les stocks valent \(2\) et \(3\), soit les seuils de sécurité. La période 2 exige donc des livraisons d'au moins \(11\) et \(5\) unités. Un aller-retour mesure \(8+12=20\). Avec au plus \(10\) unités par tournée, deux tournées sont nécessaires. Le plan du tableau~\ref{tab:example} réalise ces deux tournées. Il atteint donc la borne inférieure de \(40\).
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Tournée du camion 1 en période 2 & Produit 1 & Produit 2 & Distance \\
+\midrule
+Tournée 1, dépôt--station 1--dépôt & 7 & 0 & 20 \\
+Tournée 2, dépôt--station 1--dépôt & 4 & 5 & 20 \\
+\midrule
+Total & 11 & 5 & 40 \\
+\bottomrule
+\end{tabular}
+\caption{Plan optimal de l'instance de vérification. La période 1 est couverte par le stock initial.}
+\label{tab:example}
+\end{table}
+
+La première tournée charge \(3\) et \(4\) unités du produit 1. La deuxième charge \(5\) unités du produit 2 et \(4\) du produit 1. Ces charges respectent les capacités \(6\) et \(4\) des compartiments du camion. Les stocks de fin de chacune des deux périodes sont \(2\) et \(3\). Le modèle et la solution sont exportés respectivement dans \nolinkurl{results/problem_1.lp} et \nolinkurl{results/problem_1.sol}.
+
+Les douze tests automatisés couvrent notamment les sous-tours, les débordements de cuve, les livraisons fractionnées, les limites propres aux camions et le chargement complet en mode benchmark. Ils vérifient également la planification des lots dont la fenêtre est contrainte et le rejet d'un plan qui déborde une cuve.
+
+\section{Analyse des performances des solveurs}\label{sec:solvers}
+
+\subsection{Protocole}
+
+Le corpus MCD contient 670 fichiers \cite{instances}. L'échantillon sélectionne les cinq réplications à 10 stations, un produit et une période d'une même famille. Sept autres cas étendent l'analyse aux tailles de 10, 20, 30, 40 et 50 stations et aux horizons de 1, 3 et 5 périodes. Les deux solveurs reçoivent le même MILP avec une limite paramétrée de 15 secondes par instance. Les mesures proviennent d'une exécution sous Windows avec Python 3.12, Gurobi 13.0.3 et HiGHS 1.12.0 via SciPy 1.18.1. Les filtres de sélection figurent en annexe~\ref{sec:reproduction}.
+
+Pour un problème de minimisation, \(U\) désigne le meilleur coût faisable obtenu et \(L\) la meilleure borne inférieure disponible. Quand \(U>0\), on présente l'écart relatif \(100(U-L)/U\) en pourcentage. Le statut \texttt{OPTIMAL} indique que l'optimalité a été certifiée aux tolérances du solveur. Un statut \texttt{TIME\_LIMIT} accompagné d'un objectif indique un plan faisable disponible à l'arrêt. Une ligne à la limite avec objectif vide indique une recherche interrompue sans plan disponible.
+
+\subsection{Résultats et interprétation}
+
+\begin{table}[htbp]
+\centering
+\begin{tabularx}{\linewidth}{@{}lYYY@{}}
+\toprule
+Solveur & Optima prouvés & Plans faisables à la limite & Blocages de licence \\
+\midrule
+Gurobi & 5 & 0 & 7 \\
+HiGHS & 5 & 7 & 0 \\
+\bottomrule
+\end{tabularx}
+\caption{Comparaison sur 12 instances à 15 secondes par solveur et par instance. Source \nolinkurl{results/benchmark_comparison.csv}.}
+\label{tab:comparison}
+\end{table}
+
+Les cinq objectifs certifiés sont identiques avec les deux solveurs. Sur ces cinq instances, la médiane des temps de résolution mesurés est de \(0{,}087\) s pour Gurobi et \(0{,}215\) s pour HiGHS. La première instance atteint un objectif de \(1\,041{,}33\), composé de \(716\) unités de coût de transport et de \(325{,}33\) unités de coût de stockage. La licence Gurobi de taille limitée empêche la résolution des sept autres cas avec cet environnement. La comparaison chiffrée des temps des deux solveurs porte donc sur les cinq cas communs.
+
+\begin{figure}[htbp]
+\centering
+\small
+\begin{tabular}{@{}l@{\hspace{0.8em}}l@{\hspace{0.6em}}r@{}}
+\textbf{Stations, produits, périodes} & \multicolumn{2}{l}{\textbf{Écart relatif}} \\[0.3em]
+\(10,\ 1,\ 3\) & \barreecart{14.67} & \(14{,}67\,\%\) \\
+\(10,\ 2,\ 3\) & \barreecart{11.78} & \(11{,}78\,\%\) \\
+\(10,\ 3,\ 5\) & \barreecart{30.34} & \(30{,}34\,\%\) \\
+\(20,\ 1,\ 1\) & \barreecart{7.20}  & \(7{,}20\,\%\) \\
+\(30,\ 1,\ 3\) & \barreecart{43.83} & \(43{,}83\,\%\) \\
+\(40,\ 1,\ 1\) & \barreecart{16.68} & \(16{,}68\,\%\) \\
+\(50,\ 1,\ 3\) & \barreecart{75.85} & \(75{,}85\,\%\) \\
+\end{tabular}
+\caption{Écarts à la meilleure borne pour les sept plans HiGHS à la limite de 15 secondes. Source \nolinkurl{results/benchmark_comparison.csv}.}
+\label{fig:gap}
+\end{figure}
+
+La figure~\ref{fig:gap} montre des écarts allant de \(7{,}20\,\%\) à \(75{,}85\,\%\). L'écart reste élevé pour le cas à 50 stations et trois périodes, qui compte 159\,504 variables. L'instance à 40 stations et une période a un écart inférieur à celle de 10 stations, trois produits et cinq périodes. Le nombre de stations seul explique donc mal la difficulté observée. Le nombre de périodes, les produits et les caractéristiques de la flotte varient aussi dans cet échantillon.
+
+Un lot HiGHS supplémentaire a été interrompu après 62 instances parcourues dans l'ordre des noms. Il a produit 20 optima prouvés et 42 plans à la limite de temps, avec un coût disponible dans les 62 lignes. Les instances traitées ont toutes 10 stations. Le fichier \nolinkurl{results/benchmark_complet.csv} documente cet essai. L'échantillon de douze cas couvre toutes les tailles pour la comparaison principale. Les deux expériences peuvent contenir des cas communs, leurs effectifs sont donc interprétés séparément.
+
+\section{Plans faisables sur les 670 instances}\label{sec:constructive}
+
+\subsection{Construction et vérification}
+
+À l'intérieur de chaque instance MCD du corpus, les compartiments ont une capacité commune \(Q\). Un chargement complet représente donc un lot de taille \(Q\). Pour chaque cuve, les dates admissibles de chaque lot se déduisent du stock initial, de la capacité et des demandes cumulées. Le programme remonte l'horizon en affectant en priorité les lots dont la première période admissible est la plus tardive. Le nombre total de lots par période est borné par le nombre de compartiments disponibles dans la flotte.
+
+Plus précisément, pour un couple station--produit, on note \(B_t=\sum_{s=1}^{t}d_{ips}\), avec \(B_0=0\). Le nombre de lots retenus est \(\max(0,\lceil(B_H-I^0_{ip})/Q\rceil)\). Pour le lot numéroté \(b\), la première période admissible minimise \(t\) sous \(I^0_{ip}+bQ-B_{t-1}\leq C_{ip}\). Sa date limite est le premier \(t\) tel que \(B_t>I^0_{ip}+(b-1)Q\). Ces conditions empêchent les débordements et les ruptures pour le profil de livraisons planifié.
+
+Les lots d'une période sont ensuite triés suivant la direction des stations depuis le dépôt et répartis en groupes de taille compatible avec un camion. Plusieurs points de départ de ce tri sont testés. Pour chaque groupe, le programme évalue les permutations des stations desservies et retient l'ordre le plus court. Un contrôle séparé recalcule les quantités, les stocks avant et après consommation, les trajets et le coût complet. La séparation entre stocks et routage s'inspire du contrôle de faisabilité présenté par Coelho et Laporte \cite[section~5.2]{coelho2013}. La procédure de regroupement fournit un plan global faisable, dont le coût constitue une borne supérieure pour le benchmark.
+
+\subsection{Résultats sur le corpus complet}
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Stations & 1 période & 3 périodes & 5 périodes & Total vérifié \\
+\midrule
+10 & 40 & 70 & 60 & 170 \\
+20 & 40 & 70 & 60 & 170 \\
+30 & 40 & 40 & 30 & 110 \\
+40 & 40 & 40 & 30 & 110 \\
+50 & 40 & 40 & 30 & 110 \\
+\midrule
+Total & 200 & 260 & 210 & 670 \\
+\bottomrule
+\end{tabular}
+\caption{Plans faisables vérifiés par la méthode constructive. Source \nolinkurl{results/benchmark_heuristique.csv}.}
+\label{tab:coverage}
+\end{table}
+
+L'exécution de la méthode constructive a produit 670 plans vérifiés en \(1{,}23\) s sur la machine de test, chargement des données et contrôle compris. Les cinq coûts optimaux de l'échantillon sont retrouvés. Parmi les sept autres cas, le coût de l'heuristique est inférieur au plan HiGHS à 15 secondes dans quatre cas, égal dans un cas et supérieur dans deux cas. Sur l'instance \nolinkurl{mcd-50-1-3-18-3-1.dat}, la méthode fournit un plan de coût \(25\,915{,}98\), contre \(61\,502{,}98\) pour le plan du MILP à l'arrêt. La borne inférieure du MILP, \(14\,855{,}98\), permet de ramener l'écart relatif du meilleur plan disponible à \(42{,}7\,\%\).
+
+Les \(1{,}23\) s mesurent le temps nécessaire pour produire et vérifier des plans. Le MILP effectue une recherche par bornes et peut certifier l'optimalité. Les temps et les coûts se lisent selon ces deux objectifs de calcul.
+
+\section{Conclusion}
+
+La formulation relie stocks, affectation des compartiments et tournées sur plusieurs périodes, avec un objectif de distance dans le cas général. La variante MCD applique la règle d'une tournée par camion et par période, le remplissage complet des compartiments utilisés et le coût de stockage. Les tests et le calcul manuel à deux périodes vérifient la cohérence du modèle et du code.
+
+Les expériences reproductibles donnent cinq optima communs à Gurobi et HiGHS sur l'échantillon. Les écarts relatifs documentent la qualité des plans trouvés à la limite de temps. La procédure constructive complète ce bilan en fournissant un plan faisable vérifié sur chacun des 670 fichiers. Les bornes du MILP restent le moyen d'évaluer la qualité d'un plan et de certifier son optimalité.
+
+\appendix
+\section{Reproduction des essais}\label{sec:reproduction}
+
+Exécuter les commandes depuis la racine du dépôt, avec l'interpréteur Python 3.12 disposant de Gurobi et SciPy. Les commandes ci-dessous installent les dépendances, lancent les tests et reproduisent les vérifications du cas général.
+
+\begin{verbatim}
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python main.py examples/problem_1_general.json
+python generate_instance.py instance_42.json --seed 42
+python main.py instance_42.json
+\end{verbatim}
+
+Pour reproduire la comparaison sur les douze cas dans PowerShell, sélectionner les motifs suivants. L'option \texttt{--resume} ajoute la deuxième série au même CSV.
+
+\begin{verbatim}
+$cas = @(
+  '--pattern', 'mcd-10-1-3-5-1-?.dat',
+  '--pattern', 'mcd-10-1-3-5-3-1.dat',
+  '--pattern', 'mcd-10-2-3-6-3-1.dat',
+  '--pattern', 'mcd-10-3-3-10-5-1.dat',
+  '--pattern', 'mcd-20-1-3-8-1-1.dat',
+  '--pattern', 'mcd-30-1-3-12-3-1.dat',
+  '--pattern', 'mcd-40-1-3-15-1-1.dat',
+  '--pattern', 'mcd-50-1-3-18-3-1.dat'
+)
+python run_all_instances.py @cas --solver gurobi --time-limit 15 `
+  --output results/reproduction.csv
+python run_all_instances.py @cas --solver highs --time-limit 15 `
+  --output results/reproduction.csv --resume
+\end{verbatim}
+
+Pour reconstruire les plans faisables sur le corpus complet, fournir un nouveau nom de fichier de sortie.
+
+\begin{verbatim}
+python benchmark_heuristic.py --output results/heuristique_reproduction.csv
+\end{verbatim}
+
+Les CSV de reproduction documentent les nouveaux temps d'exécution. Le script d'essai MILP enregistre les objectifs, bornes, écarts, temps et statuts. Le CSV de l'heuristique enregistre le coût des plans qui ont passé le contrôle de faisabilité.
+
+\clearpage
+\section{Contributions individuelles}
+
+\subsection{Progression du travail}
+
+Le problème 1 a été traité en quatre étapes. Le contrôle des données permet de construire le MILP. Les tests et l'exemple calculé à la main vérifient ensuite les décisions du modèle avant la comparaison des solveurs et la construction des plans sur tout le corpus.
+
+\begin{center}
+\etapeprojet{Données}{Lecture des instances}
+\(\rightarrow\)
+\etapeprojet{Modèle}{Stocks et tournées}
+\(\rightarrow\)
+\etapeprojet{Validation}{Tests et exemple}
+\(\rightarrow\)
+\etapeprojet{Expériences}{Comparaison MCD}
+\end{center}
+
+\subsection{Tâches prises en charge}
+
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.21\linewidth}Y>{\raggedright\arraybackslash}p{0.24\linewidth}@{}}
+\toprule
+Membre & Tâches réalisées & Fichiers ou résultats associés \\
+\midrule
+% Ajouter une ligne par membre du groupe.
+\rule{0pt}{3.5ex} & & \\
+\bottomrule
+\end{tabularx}
+
+\begin{thebibliography}{9}
+\raggedright
+
+\bibitem{enonce}
+Université Polytechnique Hauts-de-France et INSA Hauts-de-France.
+\emph{Fondamentaux de l'optimisation, travail de groupe}.
+Master IA \& Data Computing, 2026--2027, p.~2--4.
+
+\bibitem{coelho2015}
+L.~C. Coelho et G.~Laporte.
+Classification, models and exact algorithms for multi-compartment delivery problems.
+\emph{European Journal of Operational Research}, 242(3), 854--864, 2015.
+\href{https://doi.org/10.1016/j.ejor.2014.10.059}{DOI 10.1016/j.ejor.2014.10.059}.
+
+\bibitem{coelho2013}
+L.~C. Coelho et G.~Laporte.
+\emph{Classification, Models and Exact Algorithms for Multi-Compartment Delivery Problems}.
+Rapport CIRRELT-2013-39, 2013.
+\href{https://www.cirrelt.ca/documentstravail/cirrelt-2013-39.pdf}{Rapport technique}.
+
+\bibitem{instances}
+L.~C. Coelho.
+\emph{Multi-Compartment Delivery}.
+\href{https://www.leandro-coelho.com/instances/multi-compartment-delivery/}{Fichiers MCD et lecteur C++}.
+
+\bibitem{gurobi}
+Gurobi Optimization.
+\href{https://docs.gurobi.com/projects/optimizer/en/current/reference/python/model.html}{\emph{Gurobi Optimizer Reference Manual}, classe Model}.
+
+\bibitem{scipy}
+SciPy.
+\href{https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.milp.html}{Documentation de \texttt{scipy.optimize.milp}}.
+
+\end{thebibliography}
+\end{document}

@@ -2,6 +2,8 @@
 
 Le MILP choisit les périodes de livraison, les quantités, les affectations aux compartiments et les tournées. Chaque cuve a son propre stock de sécurité. Le dépôt dispose d'une quantité suffisante de chaque produit. Les livraisons d'une période précèdent sa consommation.
 
+Le [rapport PDF](Rapport_probleme_1.pdf) et sa [source LaTeX](Rapport_probleme_1.tex) décrivent la formulation, les tests et les résultats. Les données et les CSV cités dans le rapport se trouvent dans `instances/` et `results/`. Le fichier [benchmark_complet.csv](results/benchmark_complet.csv) retrace le lot HiGHS interrompu après 62 instances.
+
 ## Exécution
 
 ```sh
@@ -86,4 +88,13 @@ python run_all_instances.py @sample --time-limit 15 --solver gurobi --output res
 python run_all_instances.py @sample --time-limit 15 --solver highs --output results/reproduction.csv --resume
 ```
 
-Le CSV historique [all_instances_summary.csv](results/all_instances_summary.csv) présente les exécutions du modèle à objectif de distance réalisées avant l'adaptation au benchmark.
+### Plans faisables sur les 670 instances
+
+Le script `benchmark_heuristic.py` exploite la capacité uniforme des compartiments à l'intérieur de chaque instance MCD du corpus. Pour chaque cuve, il détermine les périodes admissibles de chaque compartiment plein selon la place disponible et la date à laquelle le stock serait épuisé. Il place ces livraisons sous la limite de compartiments disponibles, puis les regroupe par voisinage géographique. Il choisit le meilleur ordre de visite de chaque groupe et recalcule les stocks, les charges et les coûts du plan.
+
+La méthode a produit un plan faisable vérifié pour chacun des 670 fichiers. Le coût constitue une borne supérieure pour le benchmark. Les tournées sont optimisées à l'intérieur des groupes construits et l'optimalité du plan complet reste à établir par le MILP. [Résultats de l'heuristique](results/benchmark_heuristique.csv)
+
+```sh
+python benchmark_heuristic.py --output results/benchmark_heuristique_reproduction.csv
+python benchmark_heuristic.py --pattern mcd-50-1-3-18-3-1.dat --show-plan --output results/plan_50_stations.csv
+```

@@ -1,0 +1,17 @@
+# Caches et environnement Python locaux
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Fichiers intermédiaires de compilation LaTeX
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+
+# Copies locales de travail et archive destinée au dépôt Moodle
+/Rapport_probleme_1.docx
+/Rendu_probleme_1.zip
+.~lock.*#
