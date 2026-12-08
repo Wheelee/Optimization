@@ -1,16 +1,13 @@
-"""MILP du problème 1 : réapprovisionnement multi-période et tournées."""
+"""Problème 1 : réapprovisionnement multi-période et tournées."""
 
 import gurobipy as gp
 from gurobipy import GRB
 
 
-def build_model(instance, time_limit: int = 300):
-    """Construit le MILP en reprenant les variables du modèle LaTeX.
-
-    Retourne le modèle et un dictionnaire de variables indexées comme suit :
-    I[i,p,t], a[k,r,t], y[i,k,r,t], x[i,j,k,r,t], z[i,p,k,l,r,t],
-    q[i,p,k,l,r,t] et u[i,k,r,t].
-    """
+def build_inventory_routing(instance, time_limit, *, benchmark=False):
+    """Construit les stocks, les chargements et les degrés communs aux deux MILP."""
+    if benchmark and (instance.max_trips != 1 or any(any(row) for row in instance.safety_stock)):
+        raise ValueError("Le benchmark exige une tournée, des seuils nuls et aucun horaire.")
     n, m, k_count, horizon = instance.n, instance.m, instance.k, instance.h
     stations = range(1, n + 1)
     products = range(1, m + 1)
@@ -65,22 +62,14 @@ def build_model(instance, time_limit: int = 300):
         lb=0.0, vtype=GRB.CONTINUOUS, name="q",
     )
 
-    # u[i,k,r,t] : ordre de passage MTZ.
-    u = model.addVars(
-        [(i, k, r, t) for i in stations for k in vehicles
-         for r in trips for t in periods],
-        lb=0.0, vtype=GRB.CONTINUOUS, name="u",
+    distance = gp.quicksum(
+        instance.distances[i][j] * x[i, j, k, r, t]
+        for i in locations for j in locations if i != j
+        for k in vehicles for r in trips for t in periods
     )
-
-    # Objectif (1) : distance totale sur l'horizon.
-    model.setObjective(
-        gp.quicksum(
-            instance.distances[i][j] * x[i, j, k, r, t]
-            for i in locations for j in locations if i != j
-            for k in vehicles for r in trips for t in periods
-        ),
-        GRB.MINIMIZE,
-    )
+    storage = gp.quicksum(instance.holding_cost[i][p] * v
+                          for (i, p, t), v in I.items()) if benchmark else 0
+    model.setObjective(distance + storage, GRB.MINIMIZE)
 
     # (2)-(4) : bilan de stock, bornes de fin de période et capacité avant
     # consommation. Les livraisons de la période sont q[i,p,k,l,r,t].
@@ -134,8 +123,9 @@ def build_model(instance, time_limit: int = 300):
                     for r in trips:
                         for t in periods:
                             key = (i, p, k, l, r, t)
+                            capacity = instance.compartment_sizes[k][l] * z[key]
                             model.addConstr(
-                                q[key] <= instance.compartment_sizes[k][l] * z[key],
+                                (q[key] == capacity) if benchmark else (q[key] <= capacity),
                                 name=f"delivery_capacity[{i},{p},{k},{l},{r},{t}]",
                             )
                             model.addConstr(
@@ -172,6 +162,19 @@ def build_model(instance, time_limit: int = 300):
                         name=f"visit_active[{i},{k},{r},{t}]",
                     )
 
+    return model, {"I": I, "a": a, "y": y, "x": x, "z": z, "q": q}
+
+
+def build_model(instance, time_limit: int = 300, *, benchmark=False):
+    """Construit le Problème 1 et élimine les sous-tours par les contraintes MTZ."""
+    model, variables = build_inventory_routing(instance, time_limit, benchmark=benchmark)
+    x, y = variables["x"], variables["y"]
+    n = instance.n
+    stations = range(1, n + 1)
+    vehicles = range(1, instance.k + 1)
+    trips = range(1, instance.max_trips + 1)
+    periods = range(1, instance.h + 1)
+    u = model.addVars(y.keys(), lb=0.0, name="u")
     # (13)-(14) : bornes d'ordre et MTZ, qui interdisent les cycles de stations
     # déconnectés du dépôt, y compris les cycles de trois stations ou plus.
     for k in vehicles:
@@ -195,4 +198,5 @@ def build_model(instance, time_limit: int = 300):
                                 name=f"mtz[{i},{j},{k},{r},{t}]",
                             )
 
-    return model, {"I": I, "a": a, "y": y, "x": x, "z": z, "q": q, "u": u}
+    variables["u"] = u
+    return model, variables

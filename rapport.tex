@@ -1,0 +1,902 @@
+\documentclass[a4paper,11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath, amsfonts, amssymb}
+\usepackage{geometry}
+
+\geometry{hmargin=2.5cm,vmargin=2.5cm}
+
+\title{Réapprovisionnement de stations-service\\
+\large Modélisation, ordonnancement des quais et résultats de calcul}
+% Renseigner les noms des membres du groupe avant le rendu.
+\author{Projet Fondamentaux de l'Optimisation\\
+M1 IA \& Data Computing}
+\date{8 décembre 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+À quels jours faut-il ravitailler chaque station, en quelles quantités et par quelles tournées ? Le premier modèle minimise la distance parcourue tout en couvrant la consommation de chaque produit. Le second impose des horaires pour les chargements et les livraisons. Sur un cas à quatre stations, la distance optimale passe de 107 à 135 km avec un seul quai, puis à 125 km avec deux quais. Ces résultats proviennent d'une campagne de 23 résolutions sous Gurobi.
+\end{abstract}
+
+\section{Ensembles et indices}
+
+Les ensembles utilisés dans la formulation sont les suivants :
+
+\begin{itemize}
+    \item $V = \{0,1,\ldots,n\}$ : ensemble des lieux,
+    indexés par $i$ et $j$. Le lieu $0$ représente
+    le dépôt central, tandis que les lieux
+    $1,\ldots,n$ représentent les stations-service.
+    Le paramètre $n$ désigne le nombre de stations-service.
+
+    \item $P = \{1,\ldots,m\}$ : ensemble des produits
+    pétroliers, indexés par $p$, où $m$ est le nombre
+    de produits considérés.
+
+    \item $K = \{1,\ldots,k_{\max}\}$ : ensemble des
+    camions, indexés par $k$, où $k_{\max}$ est le
+    nombre de camions disponibles.
+
+    \item $L_k = \{1,\ldots,\ell_k\}$ : ensemble des
+    compartiments du camion $k$, indexés par $l$,
+    où $\ell_k$ est le nombre de compartiments
+    de ce camion.
+
+    \item $R_k = \{1,\ldots,\overline{R}_k\}$ :
+    ensemble des tournées possibles du camion $k$
+    pendant une période, indexées par $r$,
+    où $\overline{R}_k$ est le nombre maximal
+    de tournées autorisées pour ce camion
+    pendant une période. Cet ensemble est réutilisé
+    à chaque période.
+
+    \item $T = \{1,\ldots,H\}$ : ensemble des périodes
+    de planification, indexées par $t$, où $H$
+    est le nombre de périodes de l'horizon.
+    Une période peut représenter, par exemple,
+    une journée.
+\end{itemize}
+
+Les contraintes concernant uniquement les stations-service
+sont définies pour $i \in V \setminus \{0\}$.
+
+Le réseau est représenté par un graphe complet orienté
+sans boucles. Pour tous lieux distincts $i,j \in V$,
+les déplacements $i \rightarrow j$ et $j \rightarrow i$
+sont représentés séparément.
+
+Les variables de déplacement sont donc définies
+pour $i,j \in V$ avec $i \neq j$.
+L'orientation du graphe n'impose pas que les distances
+soient différentes dans les deux sens.
+
+La définition de $R_k$, associée au caractère binaire
+des variables d'activation des tournées, limite directement
+le nombre de tournées utilisées à $\overline{R}_k$
+par camion et par période.
+
+
+\section{Paramètres}
+
+Les paramètres représentent les données connues
+avant la résolution. Les quantités de carburant,
+les stocks et les capacités sont exprimés en litres.
+Les distances sont exprimées en kilomètres.
+
+\begin{itemize}
+    \item $d_{ipt} \geq 0$ : consommation du produit $p$
+    à la station $i$ pendant la période $t$,
+    pour $i \in V \setminus \{0\}$, $p \in P$
+    et $t \in T$.
+
+    \item $I^0_{ip} \geq 0$ : stock initial du produit $p$
+    à la station $i$, au début de l'horizon
+    de planification, pour $i \in V \setminus \{0\}$
+    et $p \in P$.
+
+    \item $S_{ip} \geq 0$ : niveau minimal admissible
+    du stock du produit $p$ à la station $i$,
+    correspondant au stock de sécurité,
+    pour $i \in V \setminus \{0\}$ et $p \in P$.
+
+    \item $C_{ip} > 0$ : capacité maximale du réservoir
+    consacré au produit $p$ à la station $i$,
+    pour $i \in V \setminus \{0\}$ et $p \in P$.
+
+    \item $Q_{kl} > 0$ : capacité du compartiment $l$
+    du camion $k$, pour $k \in K$ et $l \in L_k$.
+
+    \item $c_{ij} \geq 0$ : distance parcourue pour
+    se déplacer du lieu $i$ au lieu $j$,
+    pour $i,j \in V$ avec $i \neq j$.
+\end{itemize}
+
+On suppose que les stocks initiaux respectent
+les limites admissibles :
+\[
+    0 \leq S_{ip} \leq I^0_{ip} \leq C_{ip},
+    \qquad
+    \forall i \in V \setminus \{0\},\ p \in P.
+\]
+
+Pour simplifier l'écriture du bilan de stock
+à la première période, on pose :
+\[
+    I_{ip0} := I^0_{ip},
+    \qquad
+    \forall i \in V \setminus \{0\},\ p \in P.
+\]
+
+La notation $I_{ip0}$ désigne une donnée fixée
+et non une variable de décision.
+
+Les paramètres $n$, $m$, $k_{\max}$, $\ell_k$,
+$\overline{R}_k$ et $H$ ont déjà été définis
+dans la section consacrée aux ensembles et indices.
+
+Le dépôt dispose d'une quantité suffisante de chaque
+produit pour couvrir les besoins sur l'ensemble
+de l'horizon de planification.
+
+
+\section{Variables de décision}
+\label{sec:variables}
+
+Les variables de décision permettent de déterminer
+les stocks, les quantités livrées, l'affectation
+des compartiments, les stations visitées
+et les parcours des camions.
+
+\subsection{Variables principales}
+
+\begin{itemize}
+    \item $I_{ipt} \geq 0$ : stock du produit $p$
+    à la station $i$ à la fin de la période $t$,
+    pour $i \in V \setminus \{0\}$, $p \in P$
+    et $t \in T$.
+    Cette variable est continue et exprimée en litres.
+
+    \item $a_{krt} \in \{0,1\}$ : variable égale à $1$
+    si la tournée $r$ du camion $k$ est utilisée
+    pendant la période $t$, et à $0$ sinon,
+    pour $k \in K$, $r \in R_k$ et $t \in T$.
+
+    \item $y_{ikrt} \in \{0,1\}$ : variable égale à $1$
+    si la station $i$ est visitée par le camion $k$
+    pendant sa tournée $r$ de la période $t$,
+    et à $0$ sinon,
+    pour $i \in V \setminus \{0\}$, $k \in K$,
+    $r \in R_k$ et $t \in T$.
+
+    \item $x_{ijkrt} \in \{0,1\}$ : variable égale à $1$
+    si le camion $k$ se déplace directement du lieu $i$
+    au lieu $j$ pendant sa tournée $r$
+    de la période $t$, et à $0$ sinon,
+    pour $i,j \in V$ avec $i \neq j$, $k \in K$,
+    $r \in R_k$ et $t \in T$.
+
+    \item $z_{ipklrt} \in \{0,1\}$ : variable égale à $1$
+    si le compartiment $l$ du camion $k$ est affecté
+    au produit $p$ destiné à la station $i$
+    pendant la tournée $r$ de la période $t$,
+    et à $0$ sinon,
+    pour $i \in V \setminus \{0\}$, $p \in P$,
+    $k \in K$, $l \in L_k$, $r \in R_k$
+    et $t \in T$.
+
+    \item $q_{ipklrt} \geq 0$ : quantité du produit $p$
+    livrée à la station $i$ depuis le compartiment $l$
+    du camion $k$, pendant la tournée $r$
+    de la période $t$,
+    pour $i \in V \setminus \{0\}$, $p \in P$,
+    $k \in K$, $l \in L_k$, $r \in R_k$
+    et $t \in T$.
+    Cette variable est continue et exprimée en litres.
+\end{itemize}
+
+\subsection{Variables auxiliaires de routage}
+
+Pour éliminer les sous-tours, on introduit les variables
+auxiliaires suivantes :
+
+\begin{itemize}
+    \item $u_{ikrt} \geq 0$ : variable continue représentant
+    un ordre de passage associé à la station $i$
+    dans la tournée $r$ du camion $k$
+    pendant la période $t$,
+    pour $i \in V \setminus \{0\}$, $k \in K$,
+    $r \in R_k$ et $t \in T$.
+\end{itemize}
+
+Les contraintes de routage imposent $u_{ikrt}=0$
+si la station n'est pas visitée, et
+$1 \leq u_{ikrt} \leq n$ si elle est visitée.
+
+Ces variables sont utilisées dans les contraintes
+de Miller--Tucker--Zemlin (MTZ) pour interdire
+les cycles déconnectés du dépôt.
+Elles représentent un ordre de passage et non un horaire.
+
+
+\section{Hypothèses de modélisation}
+
+Les hypothèses suivantes précisent le fonctionnement
+du modèle retenu :
+
+\begin{itemize}
+    \item Pendant une tournée, chaque compartiment utilisé
+    contient un seul produit et sa charge est entièrement
+    livrée à une seule station.
+    Le compartiment n'a pas besoin d'être plein.
+
+    \item Une station peut être approvisionnée
+    par plusieurs camions ou plusieurs tournées
+    pendant une même période.
+
+    \item Les livraisons d'une période sont comptabilisées
+    avant la consommation de cette période.
+    Les stocks sont mesurés en fin de période.
+
+    \item Une station peut être visitée au plus une fois
+    pendant une même tournée, mais peut recevoir
+    plusieurs visites pendant une même période.
+
+    \item Chaque tournée active commence et se termine
+    au dépôt. Les compartiments peuvent recevoir
+    de nouvelles affectations à chaque tournée.
+
+    \item Les temps de trajet, les fenêtres de temps,
+    les quais de chargement et les horaires précis
+    ne sont pas modélisés.
+    Aucune vérification de la durée totale
+    des tournées d'un camion n'est donc effectuée.
+\end{itemize}
+
+
+\section{Fonction objectif}
+
+L'objectif est de minimiser la distance totale parcourue
+par les camions sur l'ensemble de l'horizon
+de planification :
+
+\begin{equation}
+    \min
+    \sum_{t \in T}
+    \sum_{k \in K}
+    \sum_{r \in R_k}
+    \sum_{i \in V}
+    \sum_{\substack{j \in V \\ j \neq i}}
+    c_{ij} x_{ijkrt}.
+    \label{eq:objectif}
+\end{equation}
+
+Chaque déplacement utilisé contribue à l'objectif
+par sa distance $c_{ij}$.
+Aucun coût de stockage n'est intégré
+à la fonction objectif.
+
+
+\section{Contraintes}
+
+\subsection{Gestion des stocks}
+
+\paragraph{Bilan de stock.}
+
+Le stock du produit $p$ à la station $i$
+en fin de période $t$ est égal au stock précédent,
+augmenté des livraisons reçues pendant cette période
+et diminué de la consommation :
+
+\begin{equation}
+    I_{ipt}
+    =
+    I_{ip,t-1}
+    +
+    \sum_{k \in K}
+    \sum_{r \in R_k}
+    \sum_{l \in L_k}
+    q_{ipklrt}
+    -
+    d_{ipt}.
+    \label{eq:bilan_stock}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $p \in P$ et $t \in T$.
+Pour $t=1$, le terme $I_{ip,t-1}$ désigne
+le stock initial fixé $I^0_{ip}$.
+
+\paragraph{Respect des limites de stock.}
+
+Le stock en fin de période doit respecter le stock
+de sécurité et la capacité maximale du réservoir :
+
+\begin{equation}
+    S_{ip} \leq I_{ipt} \leq C_{ip},
+    \qquad
+    \forall i \in V \setminus \{0\},\
+    p \in P,\ t \in T.
+    \label{eq:limites_stock}
+\end{equation}
+
+\paragraph{Capacité avant consommation.}
+
+Selon la convention retenue, les livraisons
+sont comptabilisées avant la consommation.
+Le stock précédent, augmenté de toutes les livraisons
+de la période, ne peut donc pas dépasser
+la capacité du réservoir :
+
+\begin{equation}
+    I_{ip,t-1}
+    +
+    \sum_{k \in K}
+    \sum_{r \in R_k}
+    \sum_{l \in L_k}
+    q_{ipklrt}
+    \leq C_{ip}.
+    \label{eq:capacite_avant_consommation}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $p \in P$ et $t \in T$.
+
+
+\subsection{Affectation des compartiments et livraisons}
+
+\paragraph{Affectation unique d'un compartiment.}
+
+Pendant une tournée, chaque compartiment est affecté
+à au plus un couple station--produit.
+Si la tournée n'est pas utilisée,
+aucun compartiment ne peut être affecté :
+
+\begin{equation}
+    \sum_{i \in V \setminus \{0\}}
+    \sum_{p \in P}
+    z_{ipklrt}
+    \leq a_{krt}.
+    \label{eq:affectation_unique}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$k \in K$, $l \in L_k$, $r \in R_k$ et $t \in T$.
+Elle interdit à la fois le mélange de produits
+et le partage d'un compartiment entre plusieurs stations.
+
+\paragraph{Quantité livrée et capacité du compartiment.}
+
+Une quantité ne peut être livrée que depuis
+un compartiment affecté au couple station--produit
+correspondant :
+
+\begin{equation}
+    0 \leq q_{ipklrt} \leq Q_{kl} z_{ipklrt}.
+    \label{eq:capacite_compartiment}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $p \in P$, $k \in K$,
+$l \in L_k$, $r \in R_k$ et $t \in T$.
+
+Si $z_{ipklrt}=0$, la quantité livrée est nulle.
+Si $z_{ipklrt}=1$, la quantité livrée ne peut pas
+dépasser la capacité du compartiment.
+Le remplissage partiel est autorisé.
+
+L'affectation unique garantit qu'un même compartiment
+ne peut pas utiliser cette capacité pour plusieurs
+couples station--produit pendant la même tournée.
+
+\paragraph{Affectation uniquement à une station visitée.}
+
+Un compartiment ne peut être affecté à une station
+que si le camion visite cette station
+pendant la tournée correspondante :
+
+\begin{equation}
+    z_{ipklrt} \leq y_{ikrt}.
+    \label{eq:affectation_visite}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $p \in P$, $k \in K$,
+$l \in L_k$, $r \in R_k$ et $t \in T$.
+
+Combinée à la contrainte
+\eqref{eq:capacite_compartiment},
+elle interdit toute livraison à une station non visitée.
+
+
+\subsection{Construction des tournées}
+
+\paragraph{Départ du dépôt.}
+
+Chaque tournée active quitte le dépôt exactement une fois.
+Une tournée inactive ne quitte pas le dépôt :
+
+\begin{equation}
+    \sum_{j \in V \setminus \{0\}}
+    x_{0jkrt}
+    =
+    a_{krt},
+    \qquad
+    \forall k \in K,\ r \in R_k,\ t \in T.
+    \label{eq:depart_depot}
+\end{equation}
+
+\paragraph{Retour au dépôt.}
+
+Chaque tournée active revient au dépôt exactement une fois :
+
+\begin{equation}
+    \sum_{i \in V \setminus \{0\}}
+    x_{i0krt}
+    =
+    a_{krt},
+    \qquad
+    \forall k \in K,\ r \in R_k,\ t \in T.
+    \label{eq:retour_depot}
+\end{equation}
+
+\paragraph{Entrée dans une station.}
+
+Chaque station visitée possède exactement
+un déplacement entrant pendant la tournée.
+Une station non visitée ne possède aucun
+déplacement entrant :
+
+\begin{equation}
+    \sum_{\substack{j \in V \\ j \neq i}}
+    x_{jikrt}
+    =
+    y_{ikrt}.
+    \label{eq:entree_station}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $k \in K$,
+$r \in R_k$ et $t \in T$.
+
+\paragraph{Sortie d'une station.}
+
+Chaque station visitée possède exactement
+un déplacement sortant pendant la tournée.
+Une station non visitée ne possède aucun
+déplacement sortant :
+
+\begin{equation}
+    \sum_{\substack{j \in V \\ j \neq i}}
+    x_{ijkrt}
+    =
+    y_{ikrt}.
+    \label{eq:sortie_station}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $k \in K$,
+$r \in R_k$ et $t \in T$.
+
+\paragraph{Visite uniquement dans une tournée active.}
+
+Une station ne peut être visitée que si
+la tournée correspondante est utilisée :
+
+\begin{equation}
+    y_{ikrt} \leq a_{krt}.
+    \label{eq:visite_tournee_active}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $k \in K$,
+$r \in R_k$ et $t \in T$.
+
+
+\subsection{Élimination des sous-tours}
+
+Les contraintes de routage sont complétées par
+des contraintes de Miller--Tucker--Zemlin (MTZ),
+afin d'interdire les cycles de stations
+déconnectés du dépôt.
+
+\paragraph{Bornes des variables d'ordre.}
+
+Une station non visitée possède une valeur d'ordre nulle.
+Une station visitée possède une valeur
+comprise entre $1$ et $n$ :
+
+\begin{equation}
+    y_{ikrt}
+    \leq u_{ikrt}
+    \leq n y_{ikrt}.
+    \label{eq:bornes_mtz}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i \in V \setminus \{0\}$, $k \in K$,
+$r \in R_k$ et $t \in T$.
+
+\paragraph{Ordre entre stations successives.}
+
+\begin{equation}
+    u_{ikrt}
+    -
+    u_{jkrt}
+    +
+    n x_{ijkrt}
+    \leq
+    n - y_{jkrt}.
+    \label{eq:ordre_mtz}
+\end{equation}
+
+Cette contrainte s'applique pour tout
+$i,j \in V \setminus \{0\}$ avec $i \neq j$,
+$k \in K$, $r \in R_k$ et $t \in T$.
+
+Si le déplacement $i \rightarrow j$ est utilisé,
+alors les deux stations sont visitées et
+la contrainte impose :
+\[
+    u_{jkrt} \geq u_{ikrt} + 1.
+\]
+
+Un cycle constitué uniquement de stations est donc
+impossible, car il obligerait les valeurs d'ordre
+à augmenter jusqu'à revenir au point de départ.
+
+
+\subsection{Domaines des variables}
+
+Les domaines et les ensembles d'indices des variables
+sont ceux définis dans la section~\ref{sec:variables}.
+
+Pour toutes les combinaisons d'indices admissibles,
+on rappelle que :
+\[
+    a_{krt},\ y_{ikrt},\ x_{ijkrt},\ z_{ipklrt}
+    \in \{0,1\},
+\]
+et que :
+\[
+    I_{ipt},\ q_{ipklrt},\ u_{ikrt}
+    \in \mathbb{R}_{\geq 0}.
+\]
+
+La notation $I_{ip0}$ reste une donnée fixée
+par le stock initial et n'appartient pas
+aux variables de décision.
+
+
+
+\section{Problème 2 : ordonnancement journalier et quais de chargement}
+
+Le Problème 2 conserve la fonction objectif et les contraintes (2) à (12) du Problème 1. Les ajouts portent sur l'ordonnancement des opérations à l'intérieur de chaque période.
+
+Chaque période $t \in T$ représente désormais une journée de travail. Pendant cette journée, les chargements au dépôt, les déplacements et les livraisons doivent être datés explicitement. Le modèle détermine en plus, pour chaque tournée utilisée :
+\begin{itemize}
+  \item l'heure de début de chargement et le quai utilisé ;
+  \item l'heure de départ du dépôt ;
+  \item l'heure de début de service à chaque station visitée ;
+  \item l'heure de retour au dépôt.
+\end{itemize}
+
+La fonction objectif (1) est inchangée : on minimise toujours la distance totale. Les contraintes temporelles restreignent seulement l'ensemble des plans de réapprovisionnement réalisables.
+
+Les contraintes MTZ (13)--(14) et les variables $u_{ikrt}$ sont supprimées : elles sont remplacées par les contraintes de propagation des horaires, qui éliminent elles aussi les sous-tours (voir la section~\ref{sec:p2-soustours}).
+
+% ---------------------------------------------------------------------
+\subsection{Ensemble supplémentaire}
+
+\begin{itemize}
+  \item $B = \{1,\ldots,b_{\max}\}$ : ensemble des quais de chargement du dépôt, indexés par $b$, où $b_{\max}$ est le nombre de quais. Les quais sont identiques et partagés par tous les camions.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\subsection{Paramètres supplémentaires}
+
+Les durées et les horaires sont exprimés en minutes. L'origine des temps ($0$) correspond au début de la journée de travail.
+
+\begin{itemize}
+  \item $\tau_{ij} \ge 0$ : temps de trajet du lieu $i$ au lieu $j$, pour $i, j \in V$ avec $i \neq j$.
+  \item $s_i > 0$ : durée de service d'une livraison à la station $i$, pour $i \in V \setminus \{0\}$.
+  \item $[O_i, F_i]$ : intervalle de disponibilité de la station $i$, pour $i \in V \setminus \{0\}$. On retient la convention où la station doit être ouverte pendant toute la livraison. Le service peut finir exactement à $F_i$.
+  \item $D > 0$ : heure de fin de la journée de travail. Toute tournée doit être terminée avant $D$.
+  \item $\phi \ge 0$ : temps fixe de préparation d'un chargement.
+  \item $\rho > 0$ : débit de chargement d'un quai, en litres par minute.
+\end{itemize}
+
+On suppose que les données vérifient :
+\[
+0 \le O_i \le F_i \le D, \qquad \forall i \in V \setminus \{0\}.
+\]
+
+\paragraph{Constantes de type big-M.} Posons $U_i=\max(0,F_i-s_i)$. L'heure de début de service est au plus $U_i$, y compris lorsque la station est inactive. Les bornes suivantes désactivent la propagation horaire sur un arc inutilisé :
+\[
+M^{\text{dép}}_{j} = D + \tau_{0j}, \qquad
+M_{ij} = U_i + s_i + \tau_{ij}, \qquad
+M^{\text{ret}}_{i} = U_i + s_i + \tau_{i0}.
+\]
+
+% ---------------------------------------------------------------------
+\subsection{Hypothèses supplémentaires}
+
+\begin{itemize}
+  \item La quantité chargée dans une tournée est égale à la quantité livrée pendant cette tournée : on ne charge pas de carburant inutile.
+  \item La durée de chargement d'une tournée est égale au temps fixe $\phi$ augmenté de la quantité chargée divisée par le débit $\rho$.
+  \item Un chargement occupe un seul quai du début à la fin, et un quai ne charge qu'un camion à la fois.
+  \item Un camion peut attendre devant une station jusqu'à son ouverture.
+  \item Les camions sont disponibles au dépôt à partir de l'heure $0$.
+  \item Plusieurs camions peuvent livrer la même station au même moment : aucune limite n'est imposée sur le déchargement à la station.
+  \item Le bilan de stock reste agrégé par période, avec la convention du Problème 1 : les livraisons de la journée sont comptabilisées avant la consommation de la journée.
+  \item Les tournées d'un même camion sont utilisées dans l'ordre : la tournée $r+1$ n'est utilisée que si la tournée $r$ l'est. L'indice $r$ correspond donc à l'ordre chronologique des tournées.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\subsection{Variables supplémentaires}
+
+\paragraph{Variables d'horaire (continues).} Pour $k \in K$, $r \in R_k$ et $t \in T$ :
+\begin{itemize}
+  \item $\sigma_{krt} \ge 0$ : heure de début de chargement de la tournée $r$ du camion $k$ pendant la période $t$ ;
+  \item $\delta_{krt} \ge 0$ : heure de départ du dépôt ;
+  \item $\omega_{krt} \ge 0$ : heure de retour au dépôt ;
+  \item $h_{ikrt} \ge 0$ : heure de début de service à la station $i$, pour $i \in V \setminus \{0\}$.
+\end{itemize}
+Toutes ces variables valent $0$ lorsque la tournée ou la visite correspondante n'est pas utilisée.
+
+\paragraph{Variables de quai (binaires).}
+\begin{itemize}
+  \item $\beta_{bkrt} \in \{0,1\}$ : vaut $1$ si la tournée $r$ du camion $k$ est chargée sur le quai $b$ pendant la période $t$, et $0$ sinon, pour $b \in B$, $k \in K$, $r \in R_k$ et $t \in T$.
+  \item $\theta_{krk'r't} \in \{0,1\}$ choisit l'ordre de deux chargements sur un même quai. La valeur $1$ place $(k,r)$ avant $(k',r')$ et la valeur $0$ impose l'ordre inverse. Lorsque les tournées ne partagent aucun quai, la valeur est libre. Les indices vérifient $k<k'$, $r \in R_k$, $r' \in R_{k'}$ et $t \in T$.
+\end{itemize}
+
+Les variables $\theta$ ne sont définies que pour deux camions différents : deux tournées d'un même camion sont déjà ordonnées par la contrainte d'enchaînement (\ref{p2:enchainement}).
+
+\paragraph{Durée de chargement.} Pour alléger l'écriture, on note $\Delta_{krt}$ la durée de chargement de la tournée $r$ du camion $k$ pendant la période $t$. C'est une expression linéaire des variables, et non une nouvelle variable :
+\begin{equation}
+\Delta_{krt} = \phi \, a_{krt} + \frac{1}{\rho}
+\sum_{i \in V \setminus \{0\}} \sum_{p \in P} \sum_{l \in L_k} q_{ipklrt}.
+\label{p2:duree}
+\end{equation}
+Une tournée inutilisée a une durée de chargement nulle, car $a_{krt} = 0$ et toutes ses quantités sont nulles.
+
+% ---------------------------------------------------------------------
+\subsection{Contraintes supplémentaires}
+
+Les contraintes ci-dessous s'appliquent pour tout $t \in T$, en plus des contraintes (2) à (12).
+
+\subsubsection{Ordre des tournées d'un camion}
+
+\paragraph{Utilisation des tournées dans l'ordre.}
+\begin{equation}
+a_{k,r+1,t} \le a_{krt},
+\qquad \forall k \in K,\ r \in R_k \setminus \{\overline{R}_k\},\ t \in T.
+\label{p2:ordre}
+\end{equation}
+Cette contrainte donne un sens chronologique à l'indice $r$. Elle est nécessaire pour que la contrainte d'enchaînement (\ref{p2:enchainement}), écrite entre tournées consécutives, relie bien toutes les tournées utilisées d'un même camion.
+
+\subsubsection{Chargement au dépôt}
+
+\paragraph{Affectation à un quai.} Une tournée utilisée est chargée sur exactement un quai. Une tournée inutilisée n'occupe aucun quai :
+\begin{equation}
+\sum_{b \in B} \beta_{bkrt} = a_{krt},
+\qquad \forall k \in K,\ r \in R_k,\ t \in T.
+\label{p2:quai}
+\end{equation}
+
+\paragraph{Départ après la fin du chargement.}
+\begin{equation}
+\delta_{krt} \ge \sigma_{krt} + \Delta_{krt},
+\qquad \forall k \in K,\ r \in R_k,\ t \in T.
+\label{p2:depart}
+\end{equation}
+
+\paragraph{Partage des quais.} Deux chargements affectés au même quai ne se chevauchent pas : l'un des deux doit être terminé avant que l'autre commence. Pour tout $b \in B$, $k, k' \in K$ avec $k < k'$, $r \in R_k$, $r' \in R_{k'}$ et $t \in T$ :
+\begin{align}
+\sigma_{k'r't} &\ge \sigma_{krt} + \Delta_{krt}
+  - D\left(3 - \beta_{bkrt} - \beta_{bk'r't} - \theta_{krk'r't}\right),
+\label{p2:quai1}\\
+\sigma_{krt} &\ge \sigma_{k'r't} + \Delta_{k'r't}
+  - D\left(2 - \beta_{bkrt} - \beta_{bk'r't} + \theta_{krk'r't}\right).
+\label{p2:quai2}
+\end{align}
+Si les deux tournées sont chargées sur le quai $b$, la parenthèse vaut $1 - \theta$ dans (\ref{p2:quai1}) et $\theta$ dans (\ref{p2:quai2}). Une seule des deux contraintes est alors active, et elle impose l'ordre choisi par $\theta$. Sinon, les deux contraintes sont relâchées. La constante $D$ suffit, car tout chargement se termine avant le départ, donc avant $D$ : $\sigma + \Delta \le D$.
+
+\subsubsection{Propagation des horaires le long des tournées}
+
+\paragraph{Du dépôt à la première station.}
+\begin{equation}
+h_{jkrt} \ge \delta_{krt} + \tau_{0j} - M^{\text{dép}}_{j}\left(1 - x_{0jkrt}\right),
+\qquad \forall j \in V \setminus \{0\},\ k \in K,\ r \in R_k,\ t \in T.
+\label{p2:prop0}
+\end{equation}
+
+\paragraph{Entre deux stations successives.}
+\begin{equation}
+h_{jkrt} \ge h_{ikrt} + s_i + \tau_{ij} - M_{ij}\left(1 - x_{ijkrt}\right),
+\qquad \forall i, j \in V \setminus \{0\},\ i \neq j,\ k \in K,\ r \in R_k,\ t \in T.
+\label{p2:prop}
+\end{equation}
+
+\paragraph{De la dernière station au dépôt.}
+\begin{equation}
+\omega_{krt} \ge h_{ikrt} + s_i + \tau_{i0} - M^{\text{ret}}_{i}\left(1 - x_{i0krt}\right),
+\qquad \forall i \in V \setminus \{0\},\ k \in K,\ r \in R_k,\ t \in T.
+\label{p2:retour}
+\end{equation}
+
+Lorsque le déplacement correspondant est utilisé ($x = 1$), ces contraintes imposent que l'heure d'arrivée tienne compte du service au lieu précédent et du temps de trajet. Lorsqu'il ne l'est pas ($x = 0$), elles sont toujours satisfaites. L'attente est autorisée, car les contraintes sont des inégalités.
+
+\subsubsection{Fenêtres de temps}
+
+Le début et la fin du service appartiennent à la fenêtre de la station visitée. Une fenêtre plus courte que $s_i$ empêche la visite. L'horaire d'une station non visitée vaut $0$ :
+\begin{equation}
+O_i \, y_{ikrt} \le h_{ikrt} \le (F_i-s_i) \, y_{ikrt},
+\qquad \forall i \in V \setminus \{0\},\ k \in K,\ r \in R_k,\ t \in T.
+\label{p2:fenetre}
+\end{equation}
+
+\subsubsection{Fin de journée et tournées inutilisées}
+
+Toute tournée utilisée se termine avant la fin de la journée. Les horaires d'une tournée inutilisée sont nuls :
+\begin{equation}
+\sigma_{krt} \le D\, a_{krt}, \qquad
+\delta_{krt} \le D\, a_{krt}, \qquad
+\omega_{krt} \le D\, a_{krt},
+\qquad \forall k \in K,\ r \in R_k,\ t \in T.
+\label{p2:findejour}
+\end{equation}
+
+\subsubsection{Enchaînement des tournées d'un même camion}
+
+Un camion ne peut pas commencer le chargement de sa tournée suivante avant d'être revenu au dépôt :
+\begin{equation}
+\sigma_{k,r+1,t} \ge \omega_{krt} - D\left(1 - a_{k,r+1,t}\right),
+\qquad \forall k \in K,\ r \in R_k \setminus \{\overline{R}_k\},\ t \in T.
+\label{p2:enchainement}
+\end{equation}
+Si la tournée $r+1$ est utilisée, la contrainte impose $\sigma_{k,r+1,t} \ge \omega_{krt}$. Sinon, elle est relâchée. Combinée à (\ref{p2:depart}) et à (\ref{p2:retour}), elle garantit aussi que deux tournées d'un même camion n'occupent jamais un quai en même temps.
+
+\subsubsection{Élimination des sous-tours}
+\label{sec:p2-soustours}
+
+Si le déplacement $i \to j$ entre deux stations est utilisé, la contrainte (\ref{p2:prop}) impose :
+\[
+h_{jkrt} \ge h_{ikrt} + s_i + \tau_{ij} > h_{ikrt},
+\]
+car $s_i > 0$. Les heures de service augmentent donc strictement le long d'une tournée. Un cycle formé uniquement de stations est impossible, car il obligerait une heure à être strictement supérieure à elle-même. Les contraintes MTZ (13)--(14) et les variables $u_{ikrt}$ du Problème 1 sont donc inutiles et retirées du modèle. Les variables $h_{ikrt}$ jouent le rôle des variables d'ordre.
+
+\subsubsection{Domaines des nouvelles variables}
+
+\[
+\sigma_{krt},\ \delta_{krt},\ \omega_{krt},\ h_{ikrt} \in \mathbb{R}_{\ge 0},
+\qquad
+\beta_{bkrt},\ \theta_{krk'r't} \in \{0,1\},
+\]
+pour toutes les combinaisons d'indices admissibles définies ci-dessus.
+
+% ---------------------------------------------------------------------
+\subsection{Récapitulatif du modèle du Problème 2}
+
+Le Problème 2 s'écrit :
+\begin{align*}
+\min \quad & (1) \\
+\text{s.c.} \quad & (2)\text{--}(12) \quad \text{(Problème 1, sans les contraintes MTZ)} \\
+& (\ref{p2:duree})\text{--}(\ref{p2:enchainement}) \quad \text{(durée de chargement, ordonnancement et quais)} \\
+& \text{domaines des variables des sections 3 et ci-dessus, sans } u_{ikrt}.
+\end{align*}
+
+Tout plan réalisable pour le Problème 2 donne, en retirant ses horaires, un plan réalisable de même distance pour le Problème 1. L'optimum du Problème 1 donne donc une borne inférieure sur celui du Problème 2 lorsque les deux problèmes utilisent les mêmes données logistiques.
+
+\section{Implémentation Gurobi et réduction au benchmark}
+
+Le fichier \texttt{model.py} construit le Problème 1 avec les contraintes MTZ. Les horaires et les quais du Problème 2 sont définis dans \texttt{model\_p2.py}. Les deux modèles partagent les contraintes de stocks, de chargement et de degrés.
+
+Dans les instances utilisées, les camions ont le même nombre de compartiments et la même limite de tournées. Les capacités des compartiments varient selon le camion.
+
+La section 3.3 de Coelho et Laporte (2015) définit la variante \emph{unsplit compartments and split tanks}. Un compartiment affecté est livré en totalité à un seul réservoir. Plusieurs camions peuvent alimenter le même réservoir pendant la période. Pour obtenir cette variante à partir du Problème 1, on fixe $\overline R_k=1$ et $S_{ip}=0$. On remplace la borne de capacité du compartiment par
+\[
+ q_{ipklrt}=Q_{kl} z_{ipklrt}.
+\]
+En notant $g_{ip}$ le coût unitaire de détention fourni dans le fichier, on ajoute $\sum_{i,p,t}g_{ip}I_{ipt}$ à l'objectif de distance. Le bilan de stock et le contrôle de la capacité avant consommation restent applicables. Le mode \texttt{benchmark} implémente ces choix. Les modes \texttt{p1} et \texttt{p2} autorisent le chargement partiel et minimisent la distance seule.
+
+\paragraph{Contrôle sur une famille publique.}
+La table 4 de l'article donne des moyennes sur cinq répétitions. Pour la famille \texttt{mcd-10-1-3-5-1}, les coûts optimaux obtenus dans l'ordre des fichiers sont
+$1\,041{,}33$, $1\,704{,}41$, $1\,544{,}31$, $1\,171{,}47$ et $1\,452{,}02$.
+La moyenne vaut $1\,382{,}71$ contre $2\,081{,}07$ dans la colonne \emph{unsplit--split} de la publication. Les valeurs d'entrée des cinq fichiers concordent avec celles de l'archive publique. Le lecteur de référence utilise la même distance euclidienne arrondie à l'entier le plus proche. L'origine de l'écart de $698{,}36$ reste ouverte.
+
+La première répétition se vérifie directement. Seule la station 7 manque de carburant, à hauteur de 395 L. Un compartiment plein apporte $20\,000$ L. Le trajet dépôt--7--dépôt mesure $716$ unités et le coût de stockage des dix stations atteint $325{,}33$, soit $1\,041{,}33$ au total. En mode \texttt{p1}, la même visite suffit et l'objectif vaut $716$. Ces valeurs correspondent à deux objectifs différents.
+
+\section{Génération d'instances appariées}
+
+Pour comparer les deux problèmes, on génère une seule situation de ravitaillement. Le fichier \texttt{.dat} contient la géographie, les compartiments, les stocks initiaux, les consommations et les capacités des réservoirs. Le fichier \texttt{.json} du même nom complète les données du Problème 1 avec les stocks de sécurité et le nombre maximal de tournées. Sa partie \texttt{schedule} ajoute les paramètres du Problème 2. La graine permet de retrouver exactement les mêmes données avec le générateur et la version de Python indiqués dans le guide.
+
+\paragraph{Données communes.}
+Le dépôt est en $(0,0)$. Les stations occupent des points entiers distincts du carré $[-20,20]^2$ km. Chaque camion dispose de $2m$ compartiments de capacités tirées entre $4\,500$ et $6\,000$ L par pas de 100 L. Pour chaque station et produit, on tire la demande de chaque jour entre $1\,200$ et $4\,000$ L et le seuil de sécurité entre 200 et 600 L, également par pas de 100 L. Le stock initial est égal au seuil, augmenté avec probabilité $1/3$ de la demande du premier jour. La capacité du réservoir vaut le stock initial plus deux fois la plus grande demande journalière du produit. Ces marges permettent de livrer aujourd'hui une partie de la consommation de demain.
+
+\paragraph{Données horaires.}
+Les essais à grande échelle d'Androutsopoulos et Zografos (2024) fournissent trois repères utilisés ici : journée de 06 h à 18 h, service de 25 à 45 minutes et jusqu'à deux tournées par camion. Les commandes et lieux de leur étude proviennent d'une entreprise grecque. Pour notre étude synthétique, nous retenons une vitesse de 50 km/h, une préparation de 10 minutes et un débit de 250 L/min. Le temps de trajet est $\lceil 60c_{ij}/50\rceil$. Les durées de service sont tirées uniformément en minutes entières. Les fenêtres sont construites autour d'un horaire réalisable, avec une marge de 20 minutes de chaque côté pour les essais. Le nombre de quais passe de un à deux pour mesurer l'effet de cette ressource.
+
+\paragraph{Pourquoi l'instance admet-elle un plan ?}
+Un plan témoin livre chaque jour sa consommation à chaque station. Son stock final revient donc à son niveau initial. On groupe les stations par paires successives et on distribue les tournées aux camions à tour de rôle. Un compartiment suffit pour chaque couple station--produit, puisque la demande journalière maximale est inférieure à la plus petite capacité. Le générateur réserve un seul quai et attend le retour du camion concerné. Pour fixer les fenêtres, il réserve un temps de chargement couvrant les consommations maximales de chaque produit du groupe, arrondi à la minute supérieure pour la composante variable. Un chargement réel plus court permet d'attendre jusqu'à l'heure prévue. Les fenêtres contiennent tout le service du témoin et le dernier retour doit avoir lieu avant 720 minutes. Le générateur signale une combinaison de dimensions incompatible avec cette construction. Le témoin établit la faisabilité et n'impose aucune tournée au solveur.
+
+\paragraph{Exemple de lecture.}
+Dans \texttt{examples/demo.dat}, la station 1 commence avec 200 L du premier produit, soit exactement sa réserve. Elle consomme $1\,600$ L le premier jour et $1\,400$ L le deuxième. Une livraison unique de $3\,000$ L le premier jour porte son stock à $3\,200$ L avant consommation, sous la capacité de $3\,400$ L. Ses stocks de fin de journée sont ensuite $1\,600$ puis 200 L. En P2, le service de 34 minutes à cette station doit tenir entre les minutes 44 et 118. Son dernier début admissible est donc la minute 84, soit 07 h 24.
+
+\section{Analyse des performances}
+
+\subsection{Protocole et indicateurs}
+
+Les essais ont été exécutés avec Gurobi 14.0.0 sous Windows 11 sur un AMD Ryzen 7 7735U. Chaque résolution utilise un seul fil de calcul, une limite de cinq secondes et une graine solveur de 1. La tolérance d'écart relatif de Gurobi est fixée à zéro. Le temps de construction du modèle est mesuré séparément du temps de résolution.
+
+La campagne comprend cinq instances publiques de la famille MCD étudiée et six instances synthétiques. Pour ces dernières, on croise un nombre de stations $n\in\{2,4,6\}$ et deux graines de génération, 11 et 22. Toutes ont deux périodes, deux produits, deux camions, quatre compartiments par camion et au plus deux tournées par camion et par jour. Chaque instance est résolue trois fois avec les mêmes données logistiques. En P1, le modèle planifie les livraisons et les tournées. En P2, il ajoute les contraintes horaires avec un quai, puis avec deux quais. On obtient ainsi 18 résolutions appariées, auxquelles s'ajoutent les cinq résolutions MCD. L'objectif MCD inclut la détention des stocks. La comparaison des distances est effectuée sur les variantes P1 et P2.
+
+Pour chaque essai, le CSV fournit le statut, le nombre de variables et de contraintes, les temps de construction et de résolution, le nombre de nœuds explorés, la valeur du meilleur plan $U$ et la borne inférieure $L$. Pour les objectifs positifs de cette campagne, l'écart relatif est $(U-L)/U$. Si le solveur atteint la limite de temps avec un plan réalisable, l'optimum appartient à $[L,U]$. Les statuts \texttt{OPTIMAL} et \texttt{TIME\_LIMIT} permettent de distinguer les valeurs prouvées des valeurs obtenues dans le délai.
+
+\subsection{Résultats de calcul}
+
+\begin{center}
+\begin{tabular}{lrrrr}
+\hline
+Modèle & Cas & Optima prouvés & Solutions trouvées & Temps médian (s)\\
+\hline
+Benchmark & 5 & 5 & 5 & 0,77\\
+P1 & 6 & 4 & 6 & 2,14\\
+P2, un quai & 6 & 4 & 6 & 1,43\\
+P2, deux quais & 6 & 6 & 6 & 0,97\\
+\hline
+\end{tabular}
+\end{center}
+
+Gurobi trouve un plan réalisable dans les 23 cas et prouve 19 optima. Sur les instances synthétiques à deux et quatre stations, les 12 résolutions aboutissent à un optimum. Les temps vont d'environ 0,09 à 0,41 seconde à deux stations, et de 0,64 à 3,08 secondes à quatre stations. À six stations, les deux instances sont résolues à l'optimalité avec deux quais, en 4,86 et 4,19 secondes. Les quatre autres résolutions atteignent la limite de temps. Les cinq cas MCD sont tous résolus à l'optimalité. Le détail des essais figure dans \texttt{results/performance\_gurobi.csv}.
+
+La taille du MILP augmente avec le nombre de stations. Entre deux et six stations, le P1 passe de 352 variables et 432 contraintes à 1\,232 variables et 1\,392 contraintes. À six stations, le P2 avec un quai contient 1\,272 variables et 1\,552 contraintes. Avec deux quais, il contient 1\,280 variables et 1\,568 contraintes. L'ajout d'un quai agrandit donc le modèle et autorise davantage d'horaires. Dans cette campagne, Gurobi certifie plus d'optima avec deux quais qu'avec un seul. Ce résultat porte sur six instances par configuration et sur une limite de temps courte.
+
+\subsection{Effet des horaires et du nombre de quais}
+On a $z^*_{\rm P1}\leq z^*_{\rm P2,2\,quais}\leq z^*_{\rm P2,1\,quai}$ pour des données communes. Tout plan daté est admissible en P1 après suppression des horaires. Un deuxième quai permet de réutiliser un plan à un quai. Le tableau donne les distances en kilomètres pour les cas où les trois optima sont prouvés.
+
+\begin{center}
+\begin{tabular}{rrrrr}
+\hline
+Stations & Graine & P1 & P2, un quai & P2, deux quais\\
+\hline
+2 & 11 & 52 & 52 & 52\\
+2 & 22 & 84 & 84 & 84\\
+4 & 11 & 107 & 135 & 125\\
+4 & 22 & 118 & 162 & 142\\
+\hline
+\end{tabular}
+\end{center}
+
+À deux stations, les horaires permettent de conserver la distance optimale du P1 pour les deux graines. À quatre stations, le passage du P1 au P2 avec un quai ajoute 28 et 44 km, soit environ 26\,\% et 37\,\% par rapport au P1. Un deuxième quai récupère 10 et 20 km. Les distances restent supérieures de 18 et 24 km à celles du P1. Ces différences mesurent l'effet des contraintes horaires et des quais sur la distance optimale, à demandes et stocks identiques.
+
+\subsection{Lecture des essais à la limite de temps}
+
+\begin{center}
+\begin{tabular}{rlrrr}
+\hline
+Graine & Modèle & Plan trouvé (km) & Borne (km) & Écart (\%)\\
+\hline
+11 & P1 & 119 & 103 & 13,4\\
+11 & P2, un quai & 147 & 124 & 15,6\\
+22 & P1 & 162 & 85 & 47,5\\
+22 & P2, un quai & 176 & 155 & 11,9\\
+\hline
+\end{tabular}
+\end{center}
+
+À six stations et pour la graine 11, le P2 à un quai donne l'intervalle $[124,147]$ km. Avec deux quais, l'optimum prouvé vaut 144 km. Tout plan réalisable avec un quai peut être repris avec deux quais. La borne inférieure de l'optimum à un quai peut donc être relevée à 144 km par comparaison des modèles. Le gain optimal du deuxième quai est compris entre 0 et 3 km. Pour la graine 22, le P2 à un quai fournit un plan de 176 km, exactement égal à l'optimum prouvé à deux quais. L'emboîtement des ensembles réalisables permet alors de déduire que 176 km est aussi optimal à un quai, même si sa résolution individuelle s'est arrêtée à la limite. Le bilan de 19 optima compte les statuts renvoyés directement par Gurobi. Les temps et les écarts à la limite peuvent varier selon la machine et la charge.
+
+\paragraph{Vérification du modèle.}
+Les treize tests automatiques couvrent notamment les stocks avant consommation, le partage des livraisons, la capacité des compartiments et les cycles déconnectés. Pour vérifier les horaires, un test impose deux camions devant chacun charger 10 L. Avec 5 minutes de préparation, un débit de 1 L/min, 2 minutes dans chaque sens et 4 minutes de service, chaque tournée occupe exactement 23 minutes. Dans une journée de 23 minutes, deux quais rendent les deux livraisons possibles, alors qu'un seul quai les rend incompatibles. Un autre test vérifie qu'un camion qui doit faire les deux tournées a besoin d'une journée d'au moins 46 minutes. Un troisième teste la fermeture à la minute 20, puis à la minute 21, lorsque le service peut commencer au plus tôt à la minute 17 et dure quatre minutes.
+
+\section*{Références}
+\begin{itemize}
+\item L. C. Coelho et G. Laporte (2015). Classification, models and exact algorithms for multi-compartment delivery problems. \emph{European Journal of Operational Research}, 242, 854--864. Voir les sections 3.1, 3.3 et la table 4.
+\item K. N. Androutsopoulos et K. G. Zografos (2024). Modeling and solving the fuel distribution problem with unloading precedence and loading sequence considerations. \emph{Annals of Operations Research}, 332, 909--947. Voir les paramètres des essais sur données d'entreprise.
+\end{itemize}
+\end{document}
