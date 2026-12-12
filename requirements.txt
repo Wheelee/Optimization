@@ -1,2 +1,1 @@
 gurobipy
-scipy>=1.9

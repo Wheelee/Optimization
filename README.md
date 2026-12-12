@@ -1,100 +1,61 @@
-# Problème 1 · Réapprovisionnement multi-période
+# Réapprovisionnement de stations-service
 
-Le MILP choisit les périodes de livraison, les quantités, les affectations aux compartiments et les tournées. Chaque cuve a son propre stock de sécurité. Le dépôt dispose d'une quantité suffisante de chaque produit. Les livraisons d'une période précèdent sa consommation.
+- [Formulations MILP](FORMULATION.md)
+- [Problème 1](model.py) et [problème 2](model_p2.py), chacun avec sa fonction `build_model`. Les deux utilisent Gurobi.
+- [Résultats de la campagne Gurobi](results/performance_gurobi.csv)
 
-Le [rapport PDF](Rapport_probleme_1.pdf) et sa [source LaTeX](Rapport_probleme_1.tex) décrivent la formulation, les tests et les résultats. Les données et les CSV cités dans le rapport se trouvent dans `instances/` et `results/`. Le fichier [benchmark_complet.csv](results/benchmark_complet.csv) retrace le lot HiGHS interrompu après 62 instances.
+## Environnement
 
-## Exécution
-
-```sh
-python -m pip install -r requirements.txt
-python -m unittest discover -s tests -v
-python main.py examples/problem_1_general.json
-python main.py instances/mcd-10-1-3-5-1-1.dat --mode benchmark
-python main.py instances/mcd-10-1-3-5-3-1.dat --mode benchmark --solver highs --time-limit 15
-```
-
-Les scripts ont été vérifiés avec Python 3.12. Gurobi construit le modèle. L'option `--solver highs` résout la même matrice MILP via SciPy. La licence Gurobi de taille limitée permet de construire la matrice pour HiGHS. [Documentation de SciPy](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.milp.html)
-
-Les deux modes répondent aux configurations suivantes.
-
-| Mode | Tournées par camion et par période | Compartiments utilisés | Objectif |
-|---|---|---|---|
-| `general` | Plafond configurable par camion | Charge partielle autorisée | Distance totale |
-| `benchmark` | Au plus une | Charge complète obligatoire | Distance totale et coût de stockage |
-
-Le benchmark prend un stock de sécurité nul. Une cuve peut recevoir plusieurs livraisons d'une même période dans les deux modes. Les distances MCD sont euclidiennes, arrondies à l'entier le plus proche comme dans le lecteur C++ de référence. [Instances MCD et lecteur C++](https://www.leandro-coelho.com/instances/multi-compartment-delivery/) · [Coelho et Laporte, formulation de référence](https://www.cirrelt.ca/documentstravail/cirrelt-2013-39.pdf#page=17)
-
-## Instances générales
-
-Les tableaux du [fichier exemple](examples/problem_1_general.json) sont fournis sans ligne ou colonne fictive. L'index 0 de `distances` représente le dépôt. Les lignes de `compartment_sizes` contiennent les capacités d'un camion et peuvent avoir des longueurs différentes. `max_trips` est un entier commun ou une liste de limites dans le même ordre que les camions. Les tableaux de stock et de capacité sont organisés par station et par produit. Celui de `demand` ajoute les périodes sur le dernier axe. `holding_cost` est facultatif en JSON et vaut zéro par défaut.
-
-L'exemple impose deux tournées du camion 1 à la deuxième période. Elles livrent 11 unités du produit 1 et 5 du produit 2. Le coût optimal est **40** et les stocks finaux sont **2** et **3**. Les [exports LP](results/problem_1.lp) et [solution](results/problem_1.sol) correspondent à cet exemple.
-
-Le générateur accepte une graine pour reproduire le même fichier. Il construit les demandes et les capacités à partir d'un plan réalisable où chaque station reçoit sa demande à chaque période lors d'une tournée dédiée.
-
-```sh
-python generate_instance.py instance_42.json --stations 3 --products 2 --trucks 2 --periods 2 --seed 42
-python check_instance.py instance_42.json
-python main.py instance_42.json
-```
-
-## Formulation MILP
-
-Les indices $i,j$ désignent les lieux, dont le dépôt $0$. Les stations sont les lieux $1,\ldots,n$. Les indices $p,k,l,r,t$ désignent le produit, le camion, un compartiment du camion, une de ses tournées possibles et la période. Les données sont les distances $c_{ij}$, les demandes $d_{ipt}$, les stocks initiaux $I_{ip0}$, les stocks de sécurité $S_{ip}$, les capacités des cuves $C_{ip}$ et celles des compartiments $Q_{kl}$.
-
-| Variable | Domaine et rôle |
-|---|---|
-| $I_{ipt}$ | Stock continu en fin de période |
-| $q_{ipklrt}$ | Quantité continue livrée par le compartiment |
-| $z_{ipklrt}$ | Binaire d'affectation d'un compartiment à une station et à un produit |
-| $a_{krt}$ | Binaire d'activation de la tournée |
-| $y_{ikrt}$ | Binaire de visite d'une station |
-| $x_{ijkrt}$ | Binaire d'utilisation d'un arc orienté $i\ne j$ |
-| $u_{ikrt}$ | Ordre de passage continu pour éliminer les sous-tours |
-
-L'objectif général est $\min \sum_{i\ne j,k,r,t} c_{ij}x_{ijkrt}$. Le mode benchmark ajoute $\sum_{i,p,t}h_{ip}I_{ipt}$, où $h_{ip}$ est le coût unitaire de stockage.
-
-- **Stocks.** Avec $D_{ipt}=\sum_{k,l,r}q_{ipklrt}$, le bilan est $I_{ipt}=I_{ip,t-1}+D_{ipt}-d_{ipt}$. Les bornes sont $S_{ip}\le I_{ipt}\le C_{ip}$ et $I_{ip,t-1}+D_{ipt}\le C_{ip}$.
-- **Compartiments.** Chaque compartiment vérifie $\sum_{i,p}z_{ipklrt}\le a_{krt}$. Les liens de livraison et de visite sont $0\le q_{ipklrt}\le Q_{kl}z_{ipklrt}$ et $z_{ipklrt}\le y_{ikrt}$. En mode benchmark, $q_{ipklrt}=Q_{kl}z_{ipklrt}$ et $y_{ikrt}\le\sum_{p,l}z_{ipklrt}$.
-- **Routage.** Pour chaque tournée, la somme des arcs sortants du dépôt et celle des arcs entrants valent chacune $a_{krt}$. À chaque station, les deux sommes valent chacune $y_{ikrt}\le a_{krt}$. Le nombre d'indices $r$ disponibles borne le nombre de tournées par camion et par période.
-- **Sous-tours.** Les contraintes $y_{ikrt}\le u_{ikrt}\le n y_{ikrt}$ et $u_{ikrt}-u_{jkrt}+n x_{ijkrt}\le n-y_{jkrt}$ imposent un ordre strict sur les arcs utilisés entre stations. Un cycle sans dépôt est donc impossible.
-
-## Expériences sur les instances MCD
-
-Le lecteur a validé les données des 670 fichiers. Ils contiennent de 10 à 50 stations et des horizons de 1, 3 ou 5 périodes. La comparaison couvre 12 instances choisies pour représenter ces cinq tailles et ces trois horizons. Les deux solveurs ont reçu le même MILP avec une limite de 15 secondes par instance. Les mesures proviennent d'une exécution Windows avec Gurobi 13.0.3 et HiGHS 1.12.0 via SciPy 1.18.1. [Résultats de la comparaison](results/benchmark_comparison.csv)
-
-| Solveur | Optima prouvés | Solutions faisables à la limite | Limites de licence |
-|---|---:|---:|---:|
-| Gurobi | 5 | 0 | 7 |
-| HiGHS | 5 | 7 | 0 |
-
-Sur les cinq instances traitées à l'optimum par les deux solveurs, les coûts coïncident et le temps de résolution médian est de 0,087 s pour Gurobi et 0,215 s pour HiGHS. La première instance donne 1 041,33, dont 716 de transport et 325,33 de stockage. Sur les sept résolutions interrompues à la limite, l'écart de HiGHS varie de 7,20 % à 75,85 %. La plus grande instance de l'échantillon compte 159 504 variables. Cette comparaison mesure une exécution et un budget donnés. La licence limite la comparaison de vitesse aux cinq petites instances communes.
-
-Pour reproduire la comparaison, exécuter ces commandes PowerShell depuis la racine du dépôt. `--resume` complète le CSV par instance, solveur et limite de temps. Sans `--pattern`, le script prend les 670 fichiers.
+Depuis la racine du projet, créer et activer un environnement Python. Les deux campagnes de validation ci-dessous utilisent gurobipy 13.0.3. La taille maximale résoluble dépend de la licence.
 
 ```powershell
-$sample = @(
-  '--pattern', 'mcd-10-1-3-5-1-?.dat',
-  '--pattern', 'mcd-10-1-3-5-3-1.dat',
-  '--pattern', 'mcd-10-2-3-6-3-1.dat',
-  '--pattern', 'mcd-10-3-3-10-5-1.dat',
-  '--pattern', 'mcd-20-1-3-8-1-1.dat',
-  '--pattern', 'mcd-30-1-3-12-3-1.dat',
-  '--pattern', 'mcd-40-1-3-15-1-1.dat',
-  '--pattern', 'mcd-50-1-3-18-3-1.dat'
-)
-python run_all_instances.py @sample --time-limit 15 --solver gurobi --output results/reproduction.csv
-python run_all_instances.py @sample --time-limit 15 --solver highs --output results/reproduction.csv --resume
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install gurobipy==13.0.3
 ```
 
-### Plans faisables sur les 670 instances
+## Lancer les modèles
 
-Le script `benchmark_heuristic.py` exploite la capacité uniforme des compartiments à l'intérieur de chaque instance MCD du corpus. Pour chaque cuve, il détermine les périodes admissibles de chaque compartiment plein selon la place disponible et la date à laquelle le stock serait épuisé. Il place ces livraisons sous la limite de compartiments disponibles, puis les regroupe par voisinage géographique. Il choisit le meilleur ordre de visite de chaque groupe et recalcule les stocks, les charges et les coûts du plan.
-
-La méthode a produit un plan faisable vérifié pour chacun des 670 fichiers. Le coût constitue une borne supérieure pour le benchmark. Les tournées sont optimisées à l'intérieur des groupes construits et l'optimalité du plan complet reste à établir par le MILP. [Résultats de l'heuristique](results/benchmark_heuristique.csv)
-
-```sh
-python benchmark_heuristic.py --output results/benchmark_heuristique_reproduction.csv
-python benchmark_heuristic.py --pattern mcd-50-1-3-18-3-1.dat --show-plan --output results/plan_50_stations.csv
+```powershell
+python -B main.py instances/mcd-10-1-3-5-1-1.dat --mode p1
+python -B main.py instances/mcd-10-1-3-5-1-1.dat --mode benchmark
+python -B main.py examples/demo.dat --mode p2
 ```
+
+Le mode `benchmark` applique les hypothèses de la variante MCD décrite dans la formulation. Pour le problème 2, le fichier JSON indique notamment les quais et les fenêtres horaires. L'affichage donne les heures en minutes depuis le début de la journée.
+
+## Générer une nouvelle instance
+
+```powershell
+python -B generate_instances.py examples/essai.dat --stations 4 --seed 22
+```
+
+Le dossier `instances/` fournit déjà les fichiers publics MCD. Ils servent en P1 et en mode benchmark. Leur format contient les stocks, les demandes, les capacités et les coordonnées. Pour résoudre le P2, il faut disposer en plus des temps de trajet, des fenêtres, des durées de service, des quais et des paramètres de chargement.
+
+Le générateur écrit deux fichiers pour une même instance synthétique. Le `.dat` contient les données logistiques. Le `.json` ajoute les stocks de sécurité, le nombre de tournées et les horaires du P2. Le P1 lit les données logistiques et les paramètres communs. Les deux modes peuvent résoudre la même paire, ce qui permet d'isoler l'effet des horaires.
+
+Dans le JSON, `max_trips` accepte une limite commune ou une liste de limites dans l'ordre des camions, par exemple `[1, 2]`. La clé facultative `compartment_sizes` remplace les capacités du `.dat` par une liste de capacités en litres pour chaque camion, par exemple `[[4500], [5000, 4800]]`. Le champ facultatif `minimum_delivery` fixe le lot minimal en litres par visite. Sa valeur par défaut est zéro pour autoriser les volumes continus du sujet. Un arrêt sans déchargement est alors mathématiquement possible, notamment avec des distances arrondies. Une instance peut imposer un lot par visite avec `"minimum_delivery": 1`.
+
+La graine permet de retrouver les mêmes données. Le générateur construit des fenêtres autour d'un planning témoin qui livre la consommation de chaque jour. Les stocks reviennent ainsi à leur niveau initial, un compartiment suffit par produit pour chaque station de la tournée et les chargements se succèdent sur un seul quai. Le générateur vérifie que le planning tient dans la journée. Les fenêtres sont des données de l'instance et Gurobi choisit ses tournées.
+
+## Refaire les essais
+
+En P1 et P2, le JSON peut fournir les distances routières dans `distances`.
+Les lignes et les colonnes suivent l'ordre du dépôt puis des stations du fichier
+`.dat`. Par exemple, `[[0, 7.5], [11, 0]]` donne un aller-retour de 18,5 unités.
+En l'absence de cette matrice, le programme calcule les distances arrondies à
+partir des coordonnées. Les durées de trajet de P2 sont fournies séparément
+dans `schedule.travel`.
+
+```powershell
+python -B -m unittest discover -s tests -v
+python -B experiments.py
+```
+
+La campagne crée un nouveau CSV daté dans `results/`. L'option `--output` permet de choisir le nom d'un nouveau fichier.
+
+La campagne utilise cinq fichiers MCD existants et six jeux synthétiques de deux à six stations, chacun testé en P1 et en P2 avec un et deux quais. Gurobi utilise un fil et une limite de cinq secondes par essai. Le CSV donne la taille du MILP, le statut, le temps de construction et de résolution, l'objectif du meilleur plan, la borne et l'écart relatif, sous forme de fraction.
+
+Le fichier `results/all_instances_summary.csv` conserve les mesures de la campagne historique de P1.
+
+Les [résultats à 5 s](results/validation_gurobi_13.csv) et les [résultats à 120 s](results/validation_gurobi_13_120s.csv) proviennent du même protocole sous Gurobi 13.0.3. Pour répéter le second essai, exécuter `python -B experiments.py --time-limit 120`. La limite s'applique à chaque résolution.

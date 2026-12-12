@@ -1,6 +1,5 @@
 """Tests de faisabilité pour les contraintes de model.py."""
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +8,6 @@ import gurobipy as gp
 
 from instance_reader import load_instance
 from model import build_model
-from solver import solve_model
 
 
 class ModelConstraintTests(unittest.TestCase):
@@ -19,7 +17,6 @@ class ModelConstraintTests(unittest.TestCase):
         truck_compartments=((10,),),
         periods=1,
         max_trips=1,
-        benchmark=False,
     ):
         """Construit un modèle à partir de petites données MCD synthétiques.
 
@@ -49,7 +46,7 @@ class ModelConstraintTests(unittest.TestCase):
             path.write_text("\n".join(lines), encoding="utf-8")
             instance = load_instance(path, max_trips=max_trips)
 
-        model, variables = build_model(instance, time_limit=30, benchmark=benchmark)
+        model, variables = build_model(instance, time_limit=30)
         model.Params.OutputFlag = 0
         self.addCleanup(model.dispose)
         return model, variables
@@ -57,6 +54,21 @@ class ModelConstraintTests(unittest.TestCase):
     @staticmethod
     def station(initial, demands, tank):
         return {"initial": [initial], "demand": [demands], "tank": [tank]}
+
+    def test_inventory_allows_postponing_a_visit(self):
+        # La cuve est pleine au début du premier jour. Au second, 5 L sont nécessaires.
+        model, variables = self.make_model([self.station(10, [5, 10], 10)], periods=2)
+        model.optimize()
+        self.assertEqual(model.Status, gp.GRB.OPTIMAL)
+        self.assertAlmostEqual(model.ObjVal, 20)
+        self.assertAlmostEqual(variables["a"][1, 1, 1].X, 0)
+        self.assertAlmostEqual(variables["q"][1, 1, 1, 1, 1, 2].X, 5)
+
+    def test_compartment_cannot_mix_products_at_one_station(self):
+        station = {"initial": [0, 0], "demand": [[3], [4]], "tank": [10, 10]}
+        model, _ = self.make_model([station])
+        model.optimize()
+        self.assertEqual(model.Status, gp.GRB.INFEASIBLE)
 
     def test_solution_route_starts_and_returns_to_depot(self):
         model, variables = self.make_model([self.station(0, [5], 20)])
@@ -108,7 +120,8 @@ class ModelConstraintTests(unittest.TestCase):
 
     def test_mtz_rejects_disconnected_three_station_cycle(self):
         model, variables = self.make_model(
-            [self.station(0, [0], 10) for _ in range(4)],
+            [self.station(0, [1], 10) for _ in range(4)],
+            truck_compartments=((10, 10, 10, 10),),
         )
         # Une tournée dépôt-1-dépôt plus un sous-tour 2-3-4-2.
         arcs = [(0, 1), (1, 0), (2, 3), (3, 4), (4, 2)]
@@ -116,57 +129,6 @@ class ModelConstraintTests(unittest.TestCase):
             model.addConstr(variables["x"][i, j, 1, 1, 1] == 1)
         model.optimize()
         self.assertEqual(model.Status, gp.GRB.INFEASIBLE)
-
-    def test_benchmark_uses_full_compartments_and_charges_inventory(self):
-        model, variables = self.make_model([self.station(0, [5], 20)], benchmark=True)
-        gurobi = solve_model(model)
-        highs = solve_model(model, "highs")
-        quantity = variables["q"][1, 1, 1, 1, 1, 1]
-        for solution in (gurobi, highs):
-            self.assertEqual(solution.status, "OPTIMAL")
-            self.assertAlmostEqual(solution.values[quantity.index], 10)
-            self.assertAlmostEqual(solution.objective, 20.05)
-
-    def test_benchmark_does_not_visit_a_station_without_delivery(self):
-        model, variables = self.make_model([
-            self.station(0, [5], 20), self.station(10, [0], 10),
-        ], truck_compartments=((10, 10),), benchmark=True)
-        model.addConstr(variables["y"][2, 1, 1, 1] == 1)
-        model.optimize()
-        self.assertEqual(model.Status, gp.GRB.INFEASIBLE)
-
-    def test_general_json_respects_vehicle_limits_and_safety_stocks(self):
-        path = Path(__file__).resolve().parents[1] / "examples" / "problem_1_general.json"
-        instance = load_instance(path)
-        model, variables = build_model(instance, time_limit=30)
-        with model:
-            solution = solve_model(model)
-            self.assertEqual(solution.status, "OPTIMAL")
-            self.assertAlmostEqual(solution.objective, 40)
-            self.assertNotIn((2, 2, 2), variables["a"])
-            self.assertNotIn((1, 1, 2, 2, 1, 2), variables["q"])
-            trips = {key for key, var in variables["a"].items() if solution.values[var.index] > 0.5}
-            self.assertEqual(trips, {(1, 1, 2), (1, 2, 2)})
-            for key, var in variables["I"].items():
-                self.assertAlmostEqual(solution.values[var.index], instance.safety_stock[key[0]][key[1]])
-        with self.assertRaisesRegex(ValueError, "benchmark exige une tournée"):
-            build_model(instance, benchmark=True)
-
-    def test_invalid_general_parameters_are_rejected(self):
-        example = Path(__file__).resolve().parents[1] / "examples" / "problem_1_general.json"
-        with tempfile.TemporaryDirectory() as directory:
-            candidate = Path(directory) / "invalid.json"
-            for field, value, message in (
-                ("max_trips", [1, 0], "max_trips du camion 2"),
-                ("safety_stock", [[14, 3]], "Stock initial ou capacité"),
-                ("demand", [[[11, 11], [5]]], "demand doit être un tableau de longueur 2"),
-            ):
-                with self.subTest(field=field):
-                    data = json.loads(example.read_text(encoding="utf-8"))
-                    data[field] = value
-                    candidate.write_text(json.dumps(data), encoding="utf-8")
-                    with self.assertRaisesRegex(ValueError, message):
-                        load_instance(candidate)
 
 
 if __name__ == "__main__":

@@ -2,14 +2,15 @@ import argparse
 from collections import defaultdict
 from pathlib import Path
 
-import gurobipy as gp
-
+from generate_instances import load_case
 from instance_reader import load_instance
 from model import build_model
-from solver import solve_model
+from model_p2 import build_model as build_model_p2
 
 
-INSTANCE_PATH = Path(__file__).resolve().parent / "instances/mcd-10-1-3-5-1-1.dat"
+INSTANCE_PATH = "instances/mcd-10-1-3-5-1-1.dat"
+MAX_TRIPS = 1
+TIME_LIMIT = 300
 
 
 def print_header(title: str) -> None:
@@ -18,20 +19,19 @@ def print_header(title: str) -> None:
     print("=" * 60)
 
 
-def print_model_status(solution) -> None:
+def print_model_status(model) -> None:
     print_header("RÉSULTAT DU SOLVEUR")
 
-    print(f"Statut : {solution.status}")
-    print(f"Temps de résolution : {solution.seconds:.2f} secondes")
+    print(f"Statut : {model.Status}")
+    print(f"Temps de résolution : {model.Runtime:.2f} secondes")
 
-    if solution.values is None:
+    if model.SolCount == 0:
         print("Aucune solution n'a été trouvée.")
-    if solution.objective is not None:
-        print(f"Valeur de la fonction objectif : {solution.objective:.2f}")
-    if solution.best_bound is not None:
-        print(f"Meilleure borne : {solution.best_bound:.2f}")
-    if solution.gap is not None:
-        print(f"Écart relatif : {solution.gap * 100:.4f} %")
+        return
+
+    print(f"Valeur de la fonction objectif : {model.ObjVal:.2f}")
+    print(f"Meilleure borne : {model.ObjBound:.2f}")
+    print(f"Écart relatif : {model.MIPGap * 100:.4f} %")
 
 
 def print_inventory(instance, variables) -> None:
@@ -42,7 +42,7 @@ def print_inventory(instance, variables) -> None:
             print(f"\nStation {i}, produit {p}")
 
             for t in range(1, instance.h + 1):
-                stock = variables["I"][i, p, t]
+                stock = variables["I"][i, p, t].X
                 print(f"  Période {t} : {stock:.2f}")
 
 
@@ -50,27 +50,13 @@ def print_deliveries(variables) -> None:
     print_header("LIVRAISONS")
 
     totals = defaultdict(float)
-    for (i, p, _k, _l, _r, t), quantity in variables["q"].items():
-        totals[i, p, t] += quantity
-    deliveries = [(key, quantity) for key, quantity in totals.items() if quantity > 1e-6]
-    for (i, p, t), quantity in sorted(deliveries):
-        print(f"Station {i}, produit {p}, période {t} : {quantity:.2f}")
+    for (i, p, _k, _l, _r, t), variable in variables["q"].items():
+        totals[i, p, t] += variable.X
+    deliveries = [(key, volume) for key, volume in totals.items() if volume > 1e-6]
+    for (i, p, t), volume in sorted(deliveries):
+        print(f"Station {i}, produit {p}, période {t} : {volume:.2f}")
     if not deliveries:
         print("Aucune livraison n'a été effectuée.")
-
-
-def print_visits(variables) -> None:
-    print_header("VISITES DES STATIONS")
-
-    found = False
-
-    for (i, k, r, t), visit in variables["y"].items():
-        if visit > 0.5:
-            found = True
-            print(f"Station {i}, camion {k}, tournée {r}, période {t}.")
-
-    if not found:
-        print("Aucune station n'a été visitée.")
 
 
 def print_routes(instance, variables) -> None:
@@ -78,49 +64,38 @@ def print_routes(instance, variables) -> None:
 
     found = False
 
-    for (k, r, t), active in variables["a"].items():
-        if active <= 0.5:
-            continue
+    for k in range(1, instance.k + 1):
+        for r in instance.trips_for(k):
+            for t in range(1, instance.h + 1):
+                if variables["a"][k, r, t].X <= 0.5:
+                    continue
 
-        route = [0]
-        current = 0
-        for _ in range(instance.n + 1):
-            next_stops = [
-                j for j in range(instance.n + 1)
-                if j != current and variables["x"][current, j, k, r, t] > 0.5
-            ]
-            if len(next_stops) != 1:
-                route.append("parcours invalide")
-                break
-            current = next_stops[0]
-            route.append(current)
-            if current == 0:
-                break
-        else:
-            route.append("parcours invalide")
+                route = [0]
+                current = 0
+                for _ in range(instance.n + 1):
+                    next_stops = [
+                        j for j in range(instance.n + 1)
+                        if j != current
+                        and variables["x"][current, j, k, r, t].X > 0.5
+                    ]
+                    if len(next_stops) != 1:
+                        route.append("parcours invalide")
+                        break
+                    current = next_stops[0]
+                    route.append(current)
+                    if current == 0:
+                        break
+                else:
+                    route.append("parcours invalide")
 
-        found = True
-        print(f"\nCamion {k}, tournée {r}, période {t} : " + " -> ".join(map(str, route)))
+                found = True
+                print(
+                    f"\nCamion {k}, tournée {r}, période {t} : "
+                    + " -> ".join(map(str, route))
+                )
 
     if not found:
         print("Aucune tournée n'a été utilisée.")
-
-
-def print_compartment_assignments(variables) -> None:
-    print_header("AFFECTATIONS AUX COMPARTIMENTS")
-
-    found = False
-
-    for (i, p, k, l, r, t), variable in variables["z"].items():
-        if variable > 0.5:
-            found = True
-            print(
-                f"Camion {k}, tournée {r}, période {t} : "
-                f"compartiment {l} -> station {i}, produit {p}"
-            )
-
-    if not found:
-        print("Aucun compartiment n'a été affecté.")
 
 
 def print_compartment_loads(variables) -> None:
@@ -129,56 +104,77 @@ def print_compartment_loads(variables) -> None:
     found = False
 
     for (i, p, k, l, r, t), variable in variables["q"].items():
-        if variable > 1e-6:
+        if variable.X > 1e-6:
             found = True
             print(
                 f"Camion {k}, tournée {r}, période {t} : "
                 f"station {i}, produit {p}, compartiment {l} : "
-                f"{variable:.2f}"
+                f"{variable.X:.2f}"
             )
 
     if not found:
         print("Aucun compartiment n'a été chargé.")
 
 
+def print_schedule(instance, variables, schedule):
+    print_header("HORAIRES EN MINUTES DEPUIS L'OUVERTURE DU DÉPÔT")
+    for (k, r, t), active in variables["a"].items():
+        if active.X < 0.5:
+            continue
+        key = (k, r, t)
+        bay = next(b for b in range(1, schedule.bays + 1)
+                   if variables["beta"][(b,) + key].X > 0.5)
+        volume = variables["q"].sum('*', '*', k, '*', r, t).getValue()
+        start = variables["sigma"][key].X
+        end = start + schedule.setup + volume / schedule.rate
+        print(f"Jour {t}, camion {k}, tournée {r}, quai {bay} : "
+              f"chargement {start:.2f}–{end:.2f} ({volume:.1f} L), "
+              f"départ {variables['delta'][key].X:.2f}, retour {variables['omega'][key].X:.2f}")
+        visits = sorted((variables["h"][(i,) + key].X, i) for i in range(1, instance.n + 1)
+                        if variables["y"][(i,) + key].X > 0.5)
+        for time, i in visits:
+            print(f"  Station {i} : service {time:.2f}–{time + schedule.service[i]:.2f}")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Résoudre le problème 1 de réapprovisionnement")
-    parser.add_argument("instance", type=Path, nargs="?", default=INSTANCE_PATH)
-    parser.add_argument("--mode", choices=("general", "benchmark"), default="general")
-    parser.add_argument("--solver", choices=("gurobi", "highs"), default="gurobi")
-    parser.add_argument("--max-trips", type=int, help="Plafond commun qui remplace celui de l'instance")
-    parser.add_argument("--time-limit", type=int, default=300, help="Limite de résolution en secondes")
-    parser.add_argument("--verbose", action="store_true", help="Affiche le journal du solveur")
+    parser = argparse.ArgumentParser(description="Résoudre une instance de ravitaillement.")
+    parser.add_argument("instance", nargs="?", type=Path, default=Path(INSTANCE_PATH))
+    parser.add_argument("--mode", choices=("p1", "p2", "benchmark"), default="p1")
+    parser.add_argument("--trips", type=int, help="Remplace la limite de tournées du fichier.")
+    parser.add_argument("--time-limit", type=int, default=TIME_LIMIT)
     args = parser.parse_args()
-    if args.time_limit <= 0:
-        parser.error("--time-limit doit être strictement positif")
+    if args.time_limit < 1 or (args.trips is not None and args.trips < 1):
+        parser.error("Les limites de durée et de tournées doivent être positives.")
+    if args.mode == "benchmark" and args.trips not in (1, None):
+        parser.error("Le benchmark impose une seule tournée par camion et par période.")
+    schedule = None
+    if args.mode != "benchmark" and args.instance.with_suffix(".json").is_file():
+        instance, schedule = load_case(args.instance, with_schedule=args.mode == "p2")
+    elif args.mode == "p2":
+        parser.error("Le mode p2 attend le .json horaire associé au fichier .dat.")
+    else:
+        instance = load_instance(args.instance, max_trips=MAX_TRIPS)
+    if args.trips is not None:
+        instance.max_trips = args.trips
 
-    try:
-        instance = load_instance(args.instance, max_trips=args.max_trips)
-        model, variables = build_model(instance, args.time_limit, benchmark=args.mode == "benchmark")
-        with model:
-            solution = solve_model(model, args.solver, verbose=args.verbose)
-            if solution.values is not None:
-                values = {
-                    name: {key: solution.values[var.index] for key, var in group.items()}
-                    for name, group in variables.items() if name != "u"
-                }
-    except (OSError, ValueError, gp.GurobiError) as exc:
-        parser.exit(1, f"Erreur : {exc}\n")
+    if args.mode == "p2":
+        model, variables = build_model_p2(instance, schedule, time_limit=args.time_limit)
+    else:
+        model, variables = build_model(
+            instance, time_limit=args.time_limit, benchmark=args.mode == "benchmark",
+        )
 
-    print_model_status(solution)
-    if solution.values is not None:
-        if args.mode == "benchmark":
-            distance = sum(instance.distances[i][j] * value
-                           for (i, j, _k, _r, _t), value in values["x"].items())
-            print(f"Distance totale : {distance:.2f}")
-            print(f"Coût de stockage : {solution.objective - distance:.2f}")
-        print_deliveries(values)
-        print_visits(values)
-        print_inventory(instance, values)
-        print_routes(instance, values)
-        print_compartment_assignments(values)
-        print_compartment_loads(values)
+    with model:
+        model.optimize()
+        print_model_status(model)
+        if model.SolCount == 0:
+            return
+        print_deliveries(variables)
+        print_inventory(instance, variables)
+        print_routes(instance, variables)
+        print_compartment_loads(variables)
+        if args.mode == "p2":
+            print_schedule(instance, variables, schedule)
 
 
 if __name__ == "__main__":
