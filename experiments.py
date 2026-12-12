@@ -3,12 +3,13 @@
 import argparse
 import csv
 from dataclasses import replace
+from datetime import datetime
 from math import isfinite
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import perf_counter
 
-from gurobipy import GRB
+from gurobipy import GRB, gurobi
 
 from generate_instances import generate_case, load_case
 from instance_reader import load_instance
@@ -64,19 +65,34 @@ def solve(name, variant, instance, schedule, limit):
             objective=round(model.ObjVal, 5) if incumbent else "",
             bound=round(model.ObjBound, 5) if isfinite(model.ObjBound) else "",
             gap=round(model.MIPGap, 7) if incumbent else "",
-            nodes=int(model.NodeCount),
+            nodes=int(model.NodeCount), gurobi_version=".".join(map(str, gurobi.version())),
+            threads=model.Params.Threads, solver_seed=model.Params.Seed,
         )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--time-limit", type=int, default=5)
-    parser.add_argument("--output", type=Path, default=Path("results/performance_gurobi.csv"))
+    parser.add_argument("--output", type=Path, help="Nouveau CSV de sortie. Par défaut, crée un fichier daté dans results/.")
     args = parser.parse_args()
     if args.time_limit < 1:
         parser.error("La limite doit être positive.")
-    args.output.parent.mkdir(exist_ok=True, parents=True)
-    with TemporaryDirectory() as temp, args.output.open("x", encoding="utf-8", newline="") as stream:
+    if args.output is None:
+        directory = Path("results")
+        directory.mkdir(exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stream = NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=directory,
+            prefix=f"performance_gurobi_{stamp}_", suffix=".csv", delete=False,
+        )
+    else:
+        args.output.parent.mkdir(exist_ok=True, parents=True)
+        try:
+            stream = args.output.open("x", encoding="utf-8", newline="")
+        except FileExistsError:
+            parser.error(f"Le fichier {args.output} existe déjà. Indiquer un nouveau fichier.")
+
+    with stream, TemporaryDirectory() as temp:
         writer = None
         for case in cases(Path(temp)):
             row = solve(*case, args.time_limit)
@@ -86,6 +102,7 @@ def main():
             writer.writerow(row)
             stream.flush()
             print(row["instance"], row["variant"], row["status"], row["objective"], flush=True)
+    print(f"Résultats enregistrés dans {stream.name}")
 
 
 if __name__ == "__main__":

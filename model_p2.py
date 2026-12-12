@@ -84,8 +84,8 @@ def build_model(instance, data, time_limit: int = 300):
                                     - (upper + elapsed) * (1 - x[i, j, k, r, t]))
 
     for k, other in combinations(range(1, instance.k + 1), 2):
-        for r in range(1, instance.max_trips + 1):
-            for s in range(1, instance.max_trips + 1):
+        for r in instance.trips_for(k):
+            for s in instance.trips_for(other):
                 for t in range(1, instance.h + 1):
                     first, second = (k, r, t), (other, s, t)
                     order = model.addVar(vtype=GRB.BINARY, name=f"theta[{k},{r},{other},{s},{t}]")

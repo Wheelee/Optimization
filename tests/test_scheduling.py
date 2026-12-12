@@ -1,6 +1,7 @@
 """Petits optima et impossibilités vérifiables à la main."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -75,6 +76,75 @@ class SchedulingTests(unittest.TestCase):
         self.assertAlmostEqual(model.ObjVal, 4.7)
         self.assertAlmostEqual(v["I"][1, 1, 1].X, 7)
 
+    def test_each_mode_requires_a_delivery_at_each_visit(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rounded_distances.dat"
+            path.write_text("2 1 2 1 1\n0 0\n10 10\n1 1 5 0 5 0\n2 2 0 10 20 0.1\n",
+                            encoding="utf-8")
+            data = replace(load_instance(path), minimum_delivery=1)
+        # L'arrondi rend le détour moins coûteux, mais la cuve 1 est pleine.
+        clock = Schedule(1, 30, 0, 10, data.distances, [0, 1, 1], [0, 0, 0], [30, 30, 30])
+        for mode, schedule, benchmark in (("p1", None, False), ("p2", clock, False),
+                                          ("benchmark", None, True)):
+            with self.subTest(mode=mode):
+                model, variables = self.solve(data, schedule, benchmark=benchmark)
+                self.assertEqual(model.Status, GRB.OPTIMAL)
+                self.assertAlmostEqual(model.ObjVal, 6)
+                self.assertAlmostEqual(variables["y"][1, 1, 1, 1].X, 0)
+
+    def test_partial_litre_with_tight_loading_window(self):
+        data, clock = self.one_station(demand=1, trucks=2, bays=2)
+        # Chaque camion dispose d'une demi-minute de chargement variable.
+        clock = replace(clock, day=13.5, closing=[13.5, 13.5])
+        model, variables = self.solve(data, clock)
+        self.assertEqual(model.Status, GRB.OPTIMAL)
+        for quantity in variables["q"].values():
+            self.assertAlmostEqual(quantity.X, 0.5)
+
+    def test_distance_objective_is_independent_of_travel_time(self):
+        _, clock = self.one_station()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "road.dat"
+            path.write_text("1 1 1 1 1\n0 0\n10\n2 0 0 10 50 0.1\n")
+            metadata = dict(max_trips=1, safety_stock=[[0, 0], [0, 0]],
+                            distances=[[0, 7.5], [11, 0]], schedule=asdict(clock))
+            sidecar = path.with_suffix(".json")
+            sidecar.write_text(json.dumps(metadata))
+            for timed in (False, True):
+                data, schedule = load_case(path, with_schedule=timed)
+                model, variables = self.solve(data, schedule)
+                self.assertEqual(model.Status, GRB.OPTIMAL)
+                self.assertAlmostEqual(model.ObjVal, 18.5)
+                if timed:
+                    self.assertAlmostEqual(variables["omega"][1, 1, 1].X, 23)
+            metadata["distances"] = [[0, -1], [11, 0]]
+            sidecar.write_text(json.dumps(metadata))
+            with self.assertRaisesRegex(ValueError, "distances"):
+                load_case(path)
+
+    def test_fleet_limits_depend_on_the_truck(self):
+        _, clock = self.one_station(day=60, bays=2)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fleet.dat"
+            path.write_text("1 1 2 2 1\n0 0\n10 10 10 10\n2 0 0 16 50 0.1\n",
+                            encoding="utf-8")
+            path.with_suffix(".json").write_text(json.dumps({
+                "max_trips": [1, 2],
+                "compartment_sizes": [[4], [3, 3]],
+                "safety_stock": [[0, 0], [0, 0]],
+                "schedule": asdict(clock),
+            }), encoding="utf-8")
+            data, clock = load_case(path)
+        self.assertEqual(data.compartment_sizes[1], [0, 4])
+        for schedule in (None, clock):
+            with self.subTest(scheduled=schedule is not None):
+                model, variables = self.solve(data, schedule)
+                self.assertEqual(model.Status, GRB.OPTIMAL)
+                self.assertEqual(set(variables["a"]), {(1, 1, 1), (2, 1, 1), (2, 2, 1)})
+                self.assertTrue(all(active.X > 0.5 for active in variables["a"].values()))
+                self.assertAlmostEqual(variables["q"].sum("*", "*", 1, "*", "*", "*").getValue(), 4)
+                self.assertAlmostEqual(variables["q"].sum("*", "*", 2, "*", "*", "*").getValue(), 12)
+
     def test_times_eliminate_a_disconnected_cycle(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "cycle.dat"
@@ -108,3 +178,17 @@ class SchedulingTests(unittest.TestCase):
         self.assertLessEqual(base.ObjVal, timed.ObjVal + 1e-6)
         for (i, p, _), variable in v["I"].items():
             self.assertGreaterEqual(variable.X + 1e-6, data.safety_stock[i][p])
+
+    def test_logistics_only_case_runs_without_schedule(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p1.dat"
+            generate_case(path, stations=2, seed=22)
+            sidecar = path.with_suffix(".json")
+            metadata = json.loads(sidecar.read_text())
+            del metadata["schedule"]
+            sidecar.write_text(json.dumps(metadata))
+            data, schedule = load_case(path, with_schedule=False)
+            self.assertIsNone(schedule)
+            self.assertEqual(self.solve(data)[0].Status, GRB.OPTIMAL)
+            with self.assertRaisesRegex(ValueError, "schedule"):
+                load_case(path)

@@ -55,6 +55,21 @@ class ModelConstraintTests(unittest.TestCase):
     def station(initial, demands, tank):
         return {"initial": [initial], "demand": [demands], "tank": [tank]}
 
+    def test_inventory_allows_postponing_a_visit(self):
+        # La cuve est pleine au début du premier jour. Au second, 5 L sont nécessaires.
+        model, variables = self.make_model([self.station(10, [5, 10], 10)], periods=2)
+        model.optimize()
+        self.assertEqual(model.Status, gp.GRB.OPTIMAL)
+        self.assertAlmostEqual(model.ObjVal, 20)
+        self.assertAlmostEqual(variables["a"][1, 1, 1].X, 0)
+        self.assertAlmostEqual(variables["q"][1, 1, 1, 1, 1, 2].X, 5)
+
+    def test_compartment_cannot_mix_products_at_one_station(self):
+        station = {"initial": [0, 0], "demand": [[3], [4]], "tank": [10, 10]}
+        model, _ = self.make_model([station])
+        model.optimize()
+        self.assertEqual(model.Status, gp.GRB.INFEASIBLE)
+
     def test_solution_route_starts_and_returns_to_depot(self):
         model, variables = self.make_model([self.station(0, [5], 20)])
         model.optimize()
@@ -105,7 +120,8 @@ class ModelConstraintTests(unittest.TestCase):
 
     def test_mtz_rejects_disconnected_three_station_cycle(self):
         model, variables = self.make_model(
-            [self.station(0, [0], 10) for _ in range(4)],
+            [self.station(0, [1], 10) for _ in range(4)],
+            truck_compartments=((10, 10, 10, 10),),
         )
         # Une tournée dépôt-1-dépôt plus un sous-tour 2-3-4-2.
         arcs = [(0, 1), (1, 0), (2, 3), (3, 4), (4, 2)]

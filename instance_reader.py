@@ -1,7 +1,7 @@
 """Lecture des instances MCD de réapprovisionnement en carburant."""
 
-from dataclasses import dataclass
-from math import hypot
+from dataclasses import dataclass, replace
+from math import hypot, isfinite
 from pathlib import Path
 from typing import List, Tuple, Union
 
@@ -26,9 +26,30 @@ class Instance:
     tank_capacity: List[List[int]]
     holding_cost: List[List[float]]
     safety_stock: List[List[int]]
-    max_trips: int
-    distances: List[List[int]]
+    max_trips: Union[int, List[int], Tuple[int, ...]]
+    distances: List[List[float]]
     station_order: List[int]
+    minimum_delivery: float = 0.0
+
+    def __post_init__(self):
+        limits = self.max_trips
+        if type(limits) is int:
+            limits = (limits,) * self.k
+        if (not isinstance(limits, (list, tuple)) or len(limits) != self.k
+                or any(type(limit) is not int or limit < 1 for limit in limits)):
+            raise ValueError("Il faut une limite entière positive par camion, ou une limite commune.")
+        if (type(self.minimum_delivery) not in (int, float)
+                or not isfinite(self.minimum_delivery) or self.minimum_delivery < 0):
+            raise ValueError("Le volume minimal par visite doit être fini et non négatif.")
+
+    def trips_for(self, vehicle: int) -> range:
+        """Renvoie les créneaux de tournée du camion pour une période."""
+        limit = self.max_trips if isinstance(self.max_trips, int) else self.max_trips[vehicle - 1]
+        return range(1, limit + 1)
+
+    def compartments_for(self, vehicle: int) -> range:
+        """Renvoie les indices des compartiments du camion."""
+        return range(1, len(self.compartment_sizes[vehicle]))
 
     @property
     def vehicles(self) -> int:
@@ -103,20 +124,14 @@ def _reorder(instance: Instance, station_order: List[int]) -> Instance:
     """
     order = [0] + station_order
 
-    return Instance(
-        n=instance.n,
-        m=instance.m,
-        comps=instance.comps,
-        k=instance.k,
-        h=instance.h,
+    return replace(
+        instance,
         coordinates=[instance.coordinates[i] for i in order],
-        compartment_sizes=instance.compartment_sizes,
         initial_inventory=[instance.initial_inventory[i][:] for i in order],
         demand=[[product[:] for product in instance.demand[i]] for i in order],
         tank_capacity=[instance.tank_capacity[i][:] for i in order],
         holding_cost=[instance.holding_cost[i][:] for i in order],
         safety_stock=[instance.safety_stock[i][:] for i in order],
-        max_trips=instance.max_trips,
         distances=[
             [instance.distances[i][j] for j in order]
             for i in order
@@ -128,14 +143,13 @@ def _reorder(instance: Instance, station_order: List[int]) -> Instance:
 def load_instance(
     path: Union[str, Path],
     option: int = 0,
-    max_trips: int = 1,
+    max_trips: Union[int, List[int], Tuple[int, ...]] = 1,
 ) -> Instance:
     """Lit un fichier .dat MCD et renvoie une Instance prête à être exploitée.
 
     Lit les dimensions, le dépôt, les compartiments puis les stations ; calcule
     les distances et applique le tri demandé. Signale un fichier inaccessible,
-    incomplet ou contenant des valeurs supplémentaires. La validation physique
-    des données est effectuée séparément par validate_instance.
+    incomplet ou contenant des valeurs supplémentaires ou physiquement invalides.
 
     Le stock de sécurité n'est pas fourni dans les fichiers du benchmark.
     Il est fixé à zéro afin de reproduire la configuration de référence.
@@ -174,6 +188,8 @@ def load_instance(
         return value
 
     n, m, comps, k, h = (take_int() for _ in range(5))
+    if min(n, m, comps, k, h) < 1:
+        raise ValueError("Les dimensions MCD doivent être positives.")
 
     coordinates = [(take_int(), take_int())]
 
@@ -182,6 +198,8 @@ def load_instance(
     for vehicle in range(1, k + 1):
         for compartment in range(1, comps + 1):
             compartment_sizes[vehicle][compartment] = take_int()
+            if compartment_sizes[vehicle][compartment] <= 0:
+                raise ValueError("Capacité de compartiment non positive.")
 
     initial_inventory = [[0] * (m + 1) for _ in range(n + 1)]
     demand = [
@@ -205,6 +223,11 @@ def load_instance(
         for product in range(1, m + 1):
             tank_capacity[station][product] = take_int()
             holding_cost[station][product] = take_float()
+            if (not 0 <= initial_inventory[station][product] <= tank_capacity[station][product]
+                    or min(demand[station][product]) < 0
+                    or not isfinite(holding_cost[station][product])
+                    or holding_cost[station][product] < 0):
+                raise ValueError(f"Données de stock invalides à la station {station}, produit {product}.")
 
     if cursor != len(tokens):
         raise ValueError(

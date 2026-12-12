@@ -65,7 +65,7 @@ def print_routes(instance, variables) -> None:
     found = False
 
     for k in range(1, instance.k + 1):
-        for r in range(1, instance.max_trips + 1):
+        for r in instance.trips_for(k):
             for t in range(1, instance.h + 1):
                 if variables["a"][k, r, t].X <= 0.5:
                     continue
@@ -149,7 +149,7 @@ def main() -> None:
         parser.error("Le benchmark impose une seule tournée par camion et par période.")
     schedule = None
     if args.mode != "benchmark" and args.instance.with_suffix(".json").is_file():
-        instance, schedule = load_case(args.instance)
+        instance, schedule = load_case(args.instance, with_schedule=args.mode == "p2")
     elif args.mode == "p2":
         parser.error("Le mode p2 attend le .json horaire associé au fichier .dat.")
     else:

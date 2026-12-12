@@ -6,16 +6,18 @@ from gurobipy import GRB
 
 def build_inventory_routing(instance, time_limit, *, benchmark=False):
     """Construit les stocks, les chargements et les degrés communs aux deux MILP."""
-    if benchmark and (instance.max_trips != 1 or any(any(row) for row in instance.safety_stock)):
-        raise ValueError("Le benchmark exige une tournée, des seuils nuls et aucun horaire.")
     n, m, k_count, horizon = instance.n, instance.m, instance.k, instance.h
     stations = range(1, n + 1)
     products = range(1, m + 1)
     vehicles = range(1, k_count + 1)
     periods = range(1, horizon + 1)
     locations = range(n + 1)
-    trips = range(1, instance.max_trips + 1)
-    compartments = range(1, instance.comps + 1)
+    trips = {k: instance.trips_for(k) for k in vehicles}
+    compartments = {k: instance.compartments_for(k) for k in vehicles}
+    if benchmark and (any(len(slots) != 1 for slots in trips.values())
+                      or any(any(row) for row in instance.safety_stock)):
+        raise ValueError("Le benchmark exige une tournée, des seuils nuls et aucun horaire.")
+    trip_keys = [(k, r, t) for k in vehicles for r in trips[k] for t in periods]
     model = gp.Model("MultiPeriodPetrolStationIRP")
     model.Params.TimeLimit = time_limit
     model.Params.MIPGap = 0.0
@@ -28,45 +30,40 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
 
     # a[k,r,t] : tournée active.
     a = model.addVars(
-        [(k, r, t) for k in vehicles for r in trips for t in periods],
+        trip_keys,
         vtype=GRB.BINARY, name="a",
     )
 
     # y[i,k,r,t] : visite de la station par ce camion et cette tournée.
     y = model.addVars(
-        [(i, k, r, t) for i in stations for k in vehicles
-         for r in trips for t in periods],
+        [(i, k, r, t) for i in stations for k, r, t in trip_keys],
         vtype=GRB.BINARY, name="y",
     )
 
     # x[i,j,k,r,t] : déplacement direct.
     x = model.addVars(
         [(i, j, k, r, t) for i in locations for j in locations if i != j
-         for k in vehicles for r in trips for t in periods],
+         for k, r, t in trip_keys],
         vtype=GRB.BINARY, name="x",
     )
 
+    delivery_keys = [
+        (i, p, k, l, r, t) for i in stations for p in products
+        for k in vehicles for l in compartments[k] for r in trips[k] for t in periods
+    ]
     # z[i,p,k,l,r,t] : compartiment affecté à un couple station-produit.
     z = model.addVars(
-        [(i, p, k, l, r, t) for i in stations for p in products
-         for k in vehicles for l in compartments for r in trips
-         for t in periods],
+        delivery_keys,
         vtype=GRB.BINARY, name="z",
     )
 
     # q[i,p,k,l,r,t] : quantité livrée depuis ce compartiment.
     q = model.addVars(
-        [(i, p, k, l, r, t) for i in stations for p in products
-         for k in vehicles for l in compartments for r in trips
-         for t in periods],
+        delivery_keys,
         lb=0.0, vtype=GRB.CONTINUOUS, name="q",
     )
 
-    distance = gp.quicksum(
-        instance.distances[i][j] * x[i, j, k, r, t]
-        for i in locations for j in locations if i != j
-        for k in vehicles for r in trips for t in periods
-    )
+    distance = gp.quicksum(instance.distances[i][j] * arc for (i, j, _, _, _), arc in x.items())
     storage = gp.quicksum(instance.holding_cost[i][p] * v
                           for (i, p, t), v in I.items()) if benchmark else 0
     model.setObjective(distance + storage, GRB.MINIMIZE)
@@ -80,10 +77,7 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
                     instance.initial_inventory[i][p]
                     if t == 1 else I[i, p, t - 1]
                 )
-                delivered = gp.quicksum(
-                    q[i, p, k, l, r, t]
-                    for k in vehicles for l in compartments for r in trips
-                )
+                delivered = q.sum(i, p, "*", "*", "*", t)
                 model.addConstr(
                     I[i, p, t] == previous_stock + delivered
                     - instance.demand[i][p][t],
@@ -105,8 +99,8 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
     # (5)-(7) : chaque compartiment sert au plus un couple station-produit ;
     # une livraison est bornée par l'affectation et exige la visite associée.
     for k in vehicles:
-        for l in compartments:
-            for r in trips:
+        for l in compartments[k]:
+            for r in trips[k]:
                 for t in periods:
                     model.addConstr(
                         gp.quicksum(
@@ -116,27 +110,30 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
                         name=f"compartment_assignment[{k},{l},{r},{t}]",
                     )
 
-    for i in stations:
-        for p in products:
-            for k in vehicles:
-                for l in compartments:
-                    for r in trips:
-                        for t in periods:
-                            key = (i, p, k, l, r, t)
-                            capacity = instance.compartment_sizes[k][l] * z[key]
-                            model.addConstr(
-                                (q[key] == capacity) if benchmark else (q[key] <= capacity),
-                                name=f"delivery_capacity[{i},{p},{k},{l},{r},{t}]",
-                            )
-                            model.addConstr(
-                                z[key] <= y[i, k, r, t],
-                                name=f"assignment_visit[{i},{p},{k},{l},{r},{t}]",
-                            )
+    for (i, p, k, l, r, t), quantity in q.items():
+        assigned = z[i, p, k, l, r, t]
+        capacity = instance.compartment_sizes[k][l] * assigned
+        model.addConstr(
+            (quantity == capacity) if benchmark else (quantity <= capacity),
+            name=f"delivery_capacity[{i},{p},{k},{l},{r},{t}]",
+        )
+        model.addConstr(assigned <= y[i, k, r, t], name=f"assignment_visit[{i},{p},{k},{l},{r},{t}]")
+
+    # Le benchmark impose un compartiment plein par visite. Pour le projet,
+    # un lot minimal n'est imposé que si l'instance le spécifie.
+    if benchmark or instance.minimum_delivery > 0:
+        delivery = z if benchmark else q
+        minimum = 1 if benchmark else instance.minimum_delivery
+        for (i, k, r, t), visit in y.items():
+            model.addConstr(
+                delivery.sum(i, "*", k, "*", r, t) >= minimum * visit,
+                name=f"visit_requires_delivery[{i},{k},{r},{t}]",
+            )
 
     # (8)-(12) : tournées actives partent et reviennent au dépôt ; les degrés
     # des stations correspondent exactement aux visites de chaque tournée.
     for k in vehicles:
-        for r in trips:
+        for r in trips[k]:
             for t in periods:
                 model.addConstr(
                     gp.quicksum(x[0, j, k, r, t] for j in stations) == a[k, r, t],
@@ -172,13 +169,12 @@ def build_model(instance, time_limit: int = 300, *, benchmark=False):
     n = instance.n
     stations = range(1, n + 1)
     vehicles = range(1, instance.k + 1)
-    trips = range(1, instance.max_trips + 1)
     periods = range(1, instance.h + 1)
     u = model.addVars(y.keys(), lb=0.0, name="u")
     # (13)-(14) : bornes d'ordre et MTZ, qui interdisent les cycles de stations
     # déconnectés du dépôt, y compris les cycles de trois stations ou plus.
     for k in vehicles:
-        for r in trips:
+        for r in instance.trips_for(k):
             for t in periods:
                 for i in stations:
                     model.addConstr(

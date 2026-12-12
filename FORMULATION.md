@@ -43,7 +43,9 @@ Les $u_i$ sont des variables d'ordre continues. Un arc actif entre deux stations
 
 ### Variante benchmark
 
-Le mode MCD à compartiments indivisibles et réservoirs partageables fixe $\bar R_k=1$ et $S_{ip}=0$. On impose $q_{ipklrt}=Q_{kl}z_{ipklrt}$ et on ajoute $\sum_{ipt}g_{ip}I_{ipt}$ à l'objectif, où $g_{ip}$ est le coût unitaire de détention fourni dans le fichier.
+Dans les scénarios P1/P2 qui spécifient un lot minimal positif $e$, on ajoute $\sum_{p,l}q_{ipklrt}\ge e\,y_{ikrt}$. Sans lot minimal, $y$ représente un passage et le volume livré détermine si la station est ravitaillée.
+
+Le mode MCD à compartiments indivisibles et réservoirs partageables fixe $\bar R_k=1$ et $S_{ip}=0$. On impose $q_{ipklrt}=Q_{kl}z_{ipklrt}$ et $\sum_{p,l}z_{ipklrt}\ge y_{ikrt}$. On ajoute $\sum_{ipt}g_{ip}I_{ipt}$ à l'objectif, où $g_{ip}$ est le coût unitaire de détention fourni dans le fichier.
 
 ## Problème 2
 

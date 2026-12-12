@@ -2,8 +2,8 @@
 
 import argparse
 import json
-from dataclasses import asdict
-from math import ceil
+from dataclasses import asdict, replace
+from math import ceil, isfinite
 from pathlib import Path
 from random import Random
 
@@ -79,19 +79,45 @@ def generate_case(path, *, stations=4, products=2, periods=2, trucks=2, trips=2,
     path.with_suffix(".json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
-def load_case(path):
-    """Recharge les paramètres communs et les horaires, en conservant l'ordre du .dat."""
+def load_case(path, *, with_schedule=True):
+    """Recharge les paramètres communs et, pour P2, les horaires du .json."""
     path = Path(path)
     metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
     instance = load_instance(path, max_trips=metadata["max_trips"])
     safety = metadata["safety_stock"]
-    if (instance.max_trips < 1 or len(safety) != instance.n + 1
+    if (len(safety) != instance.n + 1
             or any(len(row) != instance.m + 1 for row in safety)
             or any(not 0 <= safety[i][p] <= instance.initial_inventory[i][p]
                    <= instance.tank_capacity[i][p]
                    for i in range(1, instance.n + 1) for p in range(1, instance.m + 1))):
-        raise ValueError("Vérifier le nombre de tournées et les stocks du scénario.")
-    instance.safety_stock = safety
+        raise ValueError("Vérifier les stocks du scénario.")
+    capacities = metadata.get("compartment_sizes", [row[1:] for row in instance.compartment_sizes[1:]])
+    if (not isinstance(capacities, list) or len(capacities) != instance.k
+            or any(not isinstance(row, list) or not row
+                   or any(type(capacity) is not int or capacity <= 0 for capacity in row)
+                   for row in capacities)):
+        raise ValueError("Fournir au moins une capacité entière positive par camion.")
+    distances = metadata.get("distances", instance.distances)
+    size = instance.n + 1
+    if (not isinstance(distances, list) or len(distances) != size
+            or any(not isinstance(row, list) or len(row) != size for row in distances)
+            or any(type(d) not in (int, float) or not isfinite(d) or d < 0
+                   for row in distances for d in row)
+            or any(distances[i][i] != 0 for i in range(size))):
+        raise ValueError("La matrice des distances doit inclure le dépôt, avec des distances "
+                         "finies, non négatives et une diagonale nulle.")
+    instance = replace(
+        instance,
+        distances=distances,
+        comps=max(map(len, capacities)),
+        compartment_sizes=[[0]] + [[0, *row] for row in capacities],
+        safety_stock=safety,
+        minimum_delivery=metadata.get("minimum_delivery", instance.minimum_delivery),
+    )
+    if not with_schedule:
+        return instance, None
+    if "schedule" not in metadata:
+        raise ValueError("Le mode p2 attend une section schedule dans le fichier JSON.")
     schedule = Schedule(**metadata["schedule"])
     schedule.validate(instance.n)
     return instance, schedule
