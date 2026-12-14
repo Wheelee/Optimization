@@ -161,6 +161,16 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
                         y[i, k, r, t] <= a[k, r, t],
                         name=f"visit_active[{i},{k},{r},{t}]",
                     )
+                    if benchmark:
+                        # A12 du cours, inégalité (20) de Coelho et Laporte.
+                        # Avec q = Qz, chaque visite entraîne une livraison.
+                        model.addConstr(
+                            gp.quicksum(
+                                z[i, p, k, l, r, t]
+                                for p in products for l in compartments
+                            ) >= y[i, k, r, t],
+                            name=f"visit_delivery[{i},{k},{r},{t}]",
+                        )
 
     return model, {"I": I, "a": a, "y": y, "x": x, "z": z, "q": q}
 

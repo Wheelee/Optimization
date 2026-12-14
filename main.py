@@ -1,5 +1,6 @@
 import argparse
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 from generate_instances import load_case
@@ -93,6 +94,13 @@ def print_routes(instance, variables) -> None:
                     f"\nCamion {k}, tournée {r}, période {t} : "
                     + " -> ".join(map(str, route))
                 )
+                if route[-1] == 0:
+                    distance = sum(instance.distances[i][j] for i, j in zip(route, route[1:]))
+                    print(f"  Distance : {distance}")
+                    for i in route[1:-1]:
+                        volume = variables["q"].sum(i, '*', k, '*', r, t).getValue()
+                        if volume <= 1e-6:
+                            print(f"  Station {i} : passage sans livraison.")
 
     if not found:
         print("Aucune tournée n'a été utilisée.")
@@ -127,13 +135,25 @@ def print_schedule(instance, variables, schedule):
         volume = variables["q"].sum('*', '*', k, '*', r, t).getValue()
         start = variables["sigma"][key].X
         end = start + schedule.setup + volume / schedule.rate
-        print(f"Jour {t}, camion {k}, tournée {r}, quai {bay} : "
-              f"chargement {start:.2f}–{end:.2f} ({volume:.1f} L), "
-              f"départ {variables['delta'][key].X:.2f}, retour {variables['omega'][key].X:.2f}")
         visits = sorted((variables["h"][(i,) + key].X, i) for i in range(1, instance.n + 1)
                         if variables["y"][(i,) + key].X > 0.5)
+        # Une attente après le dernier service n'influe pas sur la distance.
+        last_start, last = visits[-1]
+        earliest = last_start + schedule.service[last] + schedule.travel[last][0]
+        print(f"Jour {t}, camion {k}, tournée {r}, quai {bay} : "
+              f"chargement {start:.2f}–{end:.2f} ({volume:.1f} L), "
+              f"départ {variables['delta'][key].X:.2f}, retour direct {earliest:.2f}, "
+              f"retour du modèle {variables['omega'][key].X:.2f}")
         for time, i in visits:
             print(f"  Station {i} : service {time:.2f}–{time + schedule.service[i]:.2f}")
+
+
+def print_benchmark_costs(instance, variables) -> None:
+    transport = sum(instance.distances[i][j] * var.X
+                    for (i, j, k, r, t), var in variables["x"].items())
+    holding = sum(instance.holding_cost[i][p] * var.X
+                  for (i, p, t), var in variables["I"].items())
+    print(f"Transport : {transport:.2f} | Détention : {holding:.2f}")
 
 
 def main() -> None:
@@ -141,8 +161,11 @@ def main() -> None:
     parser.add_argument("instance", nargs="?", type=Path, default=Path(INSTANCE_PATH))
     parser.add_argument("--mode", choices=("p1", "p2", "benchmark"), default="p1")
     parser.add_argument("--trips", type=int, help="Remplace la limite de tournées du fichier.")
+    parser.add_argument("--bays", type=int, help="Nombre de quais pour P2.")
     parser.add_argument("--time-limit", type=int, default=TIME_LIMIT)
     args = parser.parse_args()
+    if args.bays is not None and (args.mode != "p2" or args.bays < 1):
+        parser.error("--bays requiert le mode p2 et un nombre de quais positif.")
     if args.time_limit < 1 or (args.trips is not None and args.trips < 1):
         parser.error("Les limites de durée et de tournées doivent être positives.")
     if args.mode == "benchmark" and args.trips not in (1, None):
@@ -158,6 +181,8 @@ def main() -> None:
         instance.max_trips = args.trips
 
     if args.mode == "p2":
+        if args.bays is not None:
+            schedule = replace(schedule, bays=args.bays)
         model, variables = build_model_p2(instance, schedule, time_limit=args.time_limit)
     else:
         model, variables = build_model(
@@ -165,10 +190,15 @@ def main() -> None:
         )
 
     with model:
+        # Même configuration que dans experiments.py.
+        model.Params.Threads = 1
+        model.Params.Seed = 1
         model.optimize()
         print_model_status(model)
         if model.SolCount == 0:
             return
+        if args.mode == "benchmark":
+            print_benchmark_costs(instance, variables)
         print_deliveries(variables)
         print_inventory(instance, variables)
         print_routes(instance, variables)

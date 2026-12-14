@@ -45,6 +45,15 @@ Les $u_i$ sont des variables d'ordre continues. Un arc actif entre deux stations
 
 Le mode MCD à compartiments indivisibles et réservoirs partageables fixe $\bar R_k=1$ et $S_{ip}=0$. On impose $q_{ipklrt}=Q_{kl}z_{ipklrt}$ et on ajoute $\sum_{ipt}g_{ip}I_{ipt}$ à l'objectif, où $g_{ip}$ est le coût unitaire de détention fourni dans le fichier.
 
+Dans cette variante, une visite impose la livraison d'au moins un compartiment plein (A12 du cours).
+
+$$
+\sum_{p\in P}\sum_{l\in L_k}z_{ipkl1t}\ge y_{ik1t}
+\qquad (i\in N,\ k\in K,\ t\in T).
+$$
+
+En P1 et P2, le chargement partiel reste autorisé. Les volumes effectivement livrés sont donnés par les variables $q$.
+
 ## Problème 2
 
 On minimise la distance avec les contraintes de stock, de chargement et de degrés ci-dessus. L'augmentation stricte des horaires de service sur chaque arc actif entre stations élimine les sous-tours. Les variables $u$ et les contraintes MTZ sont donc retirées.

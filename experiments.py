@@ -29,8 +29,12 @@ STATUS_NAMES = {
 
 
 def cases(directory):
+    """Les cinq répétitions d'un profil MCD, trois variantes et six cas appariés."""
     root = Path(__file__).resolve().parent
-    for path in sorted((root / "instances").glob("mcd-10-1-3-5-1-*.dat")):
+    profiles = [f"1-3-5-1-{i}" for i in range(1, 6)]
+    profiles += ["1-3-5-3-1", "2-3-6-1-1", "2-3-6-3-1"]
+    for profile in profiles:
+        path = root / "instances" / f"mcd-10-{profile}.dat"
         yield path.name, "MCD", load_instance(path), None
     for n in (2, 4, 6):
         for seed in (11, 22):
@@ -57,7 +61,7 @@ def solve(name, variant, instance, schedule, limit):
         model.optimize()
         incumbent = model.SolCount > 0
         return dict(
-            instance=name, variant=variant, stations=instance.n,
+            instance=name, variant=variant, stations=instance.n, products=instance.m,
             periods=instance.h, variables=model.NumVars, constraints=model.NumConstrs,
             limit_s=limit, build_s=round(build_seconds, 4), solve_s=round(model.Runtime, 4),
             status=STATUS_NAMES.get(model.Status, f"STATUS_{model.Status}"),
@@ -71,10 +75,12 @@ def solve(name, variant, instance, schedule, limit):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--time-limit", type=int, default=5)
-    parser.add_argument("--output", type=Path, default=Path("results/performance_gurobi.csv"))
+    parser.add_argument("--output", type=Path, default=Path("results/nouvel_essai.csv"))
     args = parser.parse_args()
     if args.time_limit < 1:
         parser.error("La limite doit être positive.")
+    if args.output.exists():
+        parser.error("Ce CSV existe déjà. Choisir un autre nom avec --output.")
     args.output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory() as temp, args.output.open("x", encoding="utf-8", newline="") as stream:
         writer = None
