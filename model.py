@@ -71,7 +71,7 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
                           for (i, p, t), v in I.items()) if benchmark else 0
     model.setObjective(distance + storage, GRB.MINIMIZE)
 
-    # (2)-(4) : bilan de stock, bornes de fin de période et capacité avant
+    # (1)-(3) : bilan de stock, bornes de fin de période et capacité avant
     # consommation. Les livraisons de la période sont q[i,p,k,l,r,t].
     for i in stations:
         for p in products:
@@ -102,7 +102,7 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
                     name=f"capacity_before_consumption[{i},{p},{t}]",
                 )
 
-    # (5)-(7) : chaque compartiment sert au plus un couple station-produit ;
+    # (4)-(5) : chaque compartiment sert au plus un couple station-produit ;
     # une livraison est bornée par l'affectation et exige la visite associée.
     for k in vehicles:
         for l in compartments:
@@ -133,7 +133,7 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
                                 name=f"assignment_visit[{i},{p},{k},{l},{r},{t}]",
                             )
 
-    # (8)-(12) : tournées actives partent et reviennent au dépôt ; les degrés
+    # (7)-(8) : tournées actives partent et reviennent au dépôt ; les degrés
     # des stations correspondent exactement aux visites de chaque tournée.
     for k in vehicles:
         for r in trips:
@@ -161,6 +161,16 @@ def build_inventory_routing(instance, time_limit, *, benchmark=False):
                         y[i, k, r, t] <= a[k, r, t],
                         name=f"visit_active[{i},{k},{r},{t}]",
                     )
+                    if benchmark:
+                        # Équation (11) du rapport, règle A12 du cours.
+                        # Avec q = Qz, chaque visite entraîne une livraison.
+                        model.addConstr(
+                            gp.quicksum(
+                                z[i, p, k, l, r, t]
+                                for p in products for l in compartments
+                            ) >= y[i, k, r, t],
+                            name=f"visit_delivery[{i},{k},{r},{t}]",
+                        )
 
     return model, {"I": I, "a": a, "y": y, "x": x, "z": z, "q": q}
 
@@ -175,7 +185,7 @@ def build_model(instance, time_limit: int = 300, *, benchmark=False):
     trips = range(1, instance.max_trips + 1)
     periods = range(1, instance.h + 1)
     u = model.addVars(y.keys(), lb=0.0, name="u")
-    # (13)-(14) : bornes d'ordre et MTZ, qui interdisent les cycles de stations
+    # (9)-(10) : bornes d'ordre et MTZ, qui interdisent les cycles de stations
     # déconnectés du dépôt, y compris les cycles de trois stations ou plus.
     for k in vehicles:
         for r in trips:

@@ -1,38 +1,86 @@
 # Réapprovisionnement de stations-service
 
-- [Formulations MILP](FORMULATION.md)
-- [Problème 1](model.py) et [problème 2](model_p2.py), chacun avec sa fonction `build_model`. Les deux utilisent Gurobi.
-- [Résultats de la campagne Gurobi](results/performance_gurobi.csv)
+[Rapport PDF](Rapport_Optimisation.pdf) · [Résultats des 26 résolutions](results/mesures.csv) · [Source LaTeX](rapport.tex)
 
-## Lancer les modèles
+Le projet minimise la distance parcourue pour approvisionner des stations-service sur plusieurs jours.
+Le [premier modèle](model.py) détermine les stocks, les chargements et les tournées.
+Le [second modèle](model_p2.py) ajoute les horaires de livraison et la disponibilité des quais au dépôt.
 
-```powershell
-rtk proxy .venv/Scripts/python -B main.py instances/mcd-10-1-3-5-1-1.dat --mode p1
-rtk proxy .venv/Scripts/python -B main.py instances/mcd-10-1-3-5-1-1.dat --mode benchmark
-rtk proxy .venv/Scripts/python -B main.py examples/demo.dat --mode p2
+Sur les 14 instances étudiées, Gurobi a trouvé un plan pour chacune des 26 résolutions
+et prouvé l’optimalité de 23 plans. Le fichier CSV contient les mesures des tableaux 4 à 6 du rapport.
+
+## Installation
+
+Ouvrir un terminal à la racine du projet, dans le dossier contenant [main.py](main.py).
+Installer le module Gurobi dans un environnement Python disposant d'une licence
+adaptée à la taille des modèles. Les essais ont utilisé Python 3.14.2 et Gurobi 13.0.3.
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 -B -m unittest discover -s tests -v
 ```
 
-Le mode `benchmark` applique les hypothèses de la variante MCD décrite dans la formulation. Pour le problème 2, le fichier JSON indique notamment les quais et les fenêtres horaires. L'affichage donne les heures en minutes depuis le début de la journée.
+Si le fichier de licence est dans un emplacement personnalisé, définir
+`GRB_LICENSE_FILE` sur la machine avant l'exécution. Les 13 tests contrôlent les
+stocks, les chargements, les tournées et les horaires.
 
-## Générer une nouvelle instance
+## Reproduire les 26 résolutions
 
-```powershell
-rtk proxy .venv/Scripts/python -B generate_instances.py examples/essai.dat --stations 4 --seed 22
+Le script [experiments.py](experiments.py) relance les essais et écrit un nouveau CSV sans modifier les mesures du rapport.
+
+```bash
+python3 -B experiments.py --output results/nouvel_essai.csv
 ```
 
-Le dossier `instances/` fournit déjà les fichiers publics MCD. Ils servent en P1 et en mode benchmark. Leur format contient les stocks, les demandes, les capacités et les coordonnées. Pour résoudre le P2, il faut disposer en plus des temps de trajet, des fenêtres, des durées de service, des quais et des paramètres de chargement.
+Le nom du nouveau CSV doit être libre. Le programme utilise un fil de calcul,
+la graine Gurobi 1, un écart cible nul et une limite de 5 secondes par résolution.
 
-Le générateur écrit deux fichiers pour une même instance synthétique. Le `.dat` contient les données logistiques. Le `.json` ajoute les stocks de sécurité, le nombre de tournées et les horaires du P2. Le P1 lit les données logistiques et les paramètres communs. Les deux modes peuvent résoudre la même paire, ce qui permet d'isoler l'effet des horaires.
+- Les huit fichiers de `instances/` proviennent de [Coelho et Laporte](https://www.leandro-coelho.com/instances/multi-compartment-delivery/).
+  Le mode `benchmark` limite chaque camion à une tournée par période, impose
+  les compartiments pleins et une livraison à chaque visite. L'objectif additionne
+  les coûts de transport et de détention.
+- Le programme régénère dans un dossier temporaire six cas de 2, 4 ou 6 stations
+  avec les graines 11 et 22. Il résout chaque cas en P1, en P2 avec un quai
+  et en P2 avec deux quais. Les trois variantes minimisent les kilomètres parcourus.
 
-La graine permet de retrouver les mêmes données. Le générateur construit des fenêtres autour d'un planning témoin qui livre la consommation de chaque jour. Les stocks reviennent ainsi à leur niveau initial, un compartiment suffit par produit pour chaque station de la tournée et les chargements se succèdent sur un seul quai. Le générateur vérifie que le planning tient dans la journée. Les fenêtres sont des données de l'instance et Gurobi choisit ses tournées.
+Le CSV contient une ligne par résolution. `build_s` mesure la construction,
+`solve_s` la résolution. Pour le tableau 5, regrouper les cas générés par
+`variant` et `stations`, puis prendre la médiane de `solve_s` sur les deux graines.
+Le tableau 6 présente `objective` en kilomètres. Le gain du deuxième quai est la
+distance à un quai moins celle à deux quais. `bound` est la borne inférieure et
+`gap` est une fraction, à multiplier par 100 pour un pourcentage.
 
-## Refaire les essais
+Avec `OPTIMAL`, l'optimum est prouvé. Avec `TIME_LIMIT`, lire le plan disponible
+et la borne séparément. Les temps, les statuts à proximité de la limite et les
+solutions intermédiaires peuvent varier selon la machine et la version du solveur.
 
-```powershell
-rtk proxy .venv/Scripts/python -B -m unittest discover -s tests -v
-rtk proxy .venv/Scripts/python -B experiments.py --output results/nouvel_essai.csv
+## Examiner les tournées de la section 4.4
+
+```bash
+python3 -B main.py examples/demo.dat --mode p1 --time-limit 5
+python3 -B main.py examples/demo.dat --mode p2 --bays 1 --time-limit 5
+python3 -B main.py examples/demo.dat --mode p2 --bays 2 --time-limit 5
 ```
 
-La campagne utilise cinq fichiers MCD existants et six jeux synthétiques de deux à six stations, chacun testé en P1 et en P2 avec un et deux quais. Gurobi utilise un fil et une limite de cinq secondes par essai. Le CSV donne la taille du MILP, le statut, le temps de construction et de résolution, l'objectif du meilleur plan, la borne et l'écart relatif, sous forme de fraction.
+Le fichier de démonstration a quatre stations et utilise la graine 11.
+Les distances optimales sont respectivement de 107, 135 et 125 km.
+Plusieurs plans peuvent atteindre la même distance. La figure du rapport
+représente les chargements du premier jour d'un de ces plans par configuration.
+Pour vérifier le tableau 7, additionner les distances des tournées affichées
+pour chaque journée. Avec un quai, on obtient 107 km puis 28 km. Avec deux
+quais, on obtient 107 km puis 18 km dans les plans illustrés.
 
-Le fichier `results/all_instances_summary.csv` conserve les mesures de la campagne historique de P1.
+Le programme précise les passages sans livraison. Pour P2, il distingue le
+retour direct après le dernier service de l'heure de retour du modèle,
+qui peut inclure une attente. La minute zéro correspond à 6 h du matin.
+
+## Générer un autre exemple ou ouvrir un cas public
+
+```bash
+python3 -B generate_instances.py examples/essai.dat --stations 4 --seed 22
+python3 -B main.py examples/essai.dat --mode p2 --bays 1 --time-limit 5
+python3 -B main.py instances/mcd-10-1-3-5-1-1.dat --mode benchmark --time-limit 5
+```
+
+Le [générateur](generate_instances.py) écrit un `.dat` et son `.json` associé. Choisir un nom libre pour
+conserver les anciens fichiers. Le [lecteur](instance_reader.py) traite le format MCD.

@@ -2,3 +2,15 @@
 .venv/
 __pycache__/
 *.py[cod]
+.DS_Store
+*.lic
+.env
+*.aux
+*.out
+*.log
+*.toc
+*.synctex.gz
+/results/*.csv
+!/results/mesures.csv
+/examples/essai.dat
+/examples/essai.json
